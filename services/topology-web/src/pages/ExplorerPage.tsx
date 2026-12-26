@@ -9,27 +9,29 @@ import {
   Subtitle1,
   Tab,
   TabList,
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
 } from '@fluentui/react-components';
 import {
   ArrowClockwiseRegular,
   ArrowDownloadRegular,
+  ChevronDownRegular,
+  ChevronRightRegular,
   DataUsageRegular,
   SearchRegular,
   ServerRegular,
 } from '@fluentui/react-icons';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useDeferredValue, useMemo, useState } from 'react';
 import { api } from '../api';
 import { AsyncState } from '../components/AsyncState';
 import { SectionHeading } from '../components/SectionHeading';
 import { TopologyGraph } from '../graph/TopologyGraph';
 import { useAsyncData } from '../hooks/useAsyncData';
-import type { NetworkEndpoint, ProcessRecord, Topology } from '../types/topology';
+import type { NetworkEndpoint, Topology } from '../types/topology';
+import {
+  buildProcessTree,
+  filterNetworkEndpoints,
+  filterProcessTree,
+  groupNetworkEndpoints,
+} from '../utils/explorerTree';
 
 interface ExplorerData {
   topology: Topology;
@@ -52,7 +54,12 @@ export function ExplorerPage(): React.ReactNode {
   const [selectedPid, setSelectedPid] = useState(1);
   const [processSearch, setProcessSearch] = useState('');
   const [networkSearch, setNetworkSearch] = useState('');
+  const deferredProcessSearch = useDeferredValue(processSearch);
+  const deferredNetworkSearch = useDeferredValue(networkSearch);
   const [dataView, setDataView] = useState<DataView>('processes');
+  const [expandedProcesses, setExpandedProcesses] = useState<Set<number>>(() => new Set([1]));
+  const [expandedNetworkProcesses, setExpandedNetworkProcesses] = useState<Set<string>>(() => new Set());
+  const [expandedNetworkProtocols, setExpandedNetworkProtocols] = useState<Set<string>>(() => new Set());
   const [exportError, setExportError] = useState<string>();
   const loadExplorer = useCallback(
     async (): Promise<ExplorerData> => {
@@ -67,25 +74,41 @@ export function ExplorerPage(): React.ReactNode {
   const data = request.data;
   const selectedProcess = detailsRequest.data?.process;
 
+  const processTree = useMemo(
+    () => buildProcessTree(data?.topology.nodes ?? []),
+    [data],
+  );
+  const visibleProcessTree = useMemo(
+    () => filterProcessTree(processTree, deferredProcessSearch),
+    [deferredProcessSearch, processTree],
+  );
   const filteredProcesses = useMemo(() => {
-    const query = processSearch.trim().toLowerCase();
+    const query = deferredProcessSearch.trim().toLowerCase();
     return (data?.topology.nodes ?? []).filter((process) => (
       !query
       || process.name.toLowerCase().includes(query)
       || String(process.pid).includes(query)
       || process.command.toLowerCase().includes(query)
     ));
-  }, [data, processSearch]);
+  }, [data, deferredProcessSearch]);
   const filteredEndpoints = useMemo(() => {
-    const query = networkSearch.trim().toLowerCase();
-    return (data?.endpoints ?? []).filter((endpoint) => (
-      !query
-      || endpoint.localAddress.toLowerCase().includes(query)
-      || endpoint.remoteAddress?.toLowerCase().includes(query)
-      || endpoint.protocol.toLowerCase().includes(query)
-      || endpoint.state.toLowerCase().includes(query)
-    ));
-  }, [data, networkSearch]);
+    return filterNetworkEndpoints(
+      data?.topology.nodes ?? [],
+      data?.endpoints ?? [],
+      deferredNetworkSearch,
+    );
+  }, [data, deferredNetworkSearch]);
+  const networkGroups = useMemo(
+    () => groupNetworkEndpoints(data?.topology.nodes ?? [], data?.endpoints ?? [], deferredNetworkSearch),
+    [data, deferredNetworkSearch],
+  );
+  const endpointCounts = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const endpoint of data?.endpoints ?? []) {
+      if (endpoint.pid !== null) counts.set(endpoint.pid, (counts.get(endpoint.pid) ?? 0) + 1);
+    }
+    return counts;
+  }, [data]);
   const graphProcesses = useMemo(() => {
     if (!data) return [];
     if (dataView === 'details') return data.topology.nodes;
@@ -113,17 +136,12 @@ export function ExplorerPage(): React.ReactNode {
     ),
     [data, graphProcessIds],
   );
-  const graphEndpoints = useMemo(() => {
-    return (data?.endpoints ?? []).filter(
-      (endpoint) => endpoint.pid !== null && graphProcessIds.has(endpoint.pid),
-    );
-  }, [data, graphProcessIds]);
   const graphCenterPid = useMemo(() => {
     if (!data) return selectedPid;
     if (dataView === 'processes' && filteredProcesses.length > 0) {
       return (
         filteredProcesses.find((process) => process.pid === selectedPid)
-        ?? filteredProcesses.find((process) => String(process.pid) === processSearch.trim())
+        ?? filteredProcesses.find((process) => String(process.pid) === deferredProcessSearch.trim())
         ?? filteredProcesses[0]
       ).pid;
     }
@@ -132,7 +150,17 @@ export function ExplorerPage(): React.ReactNode {
       if (endpointPid !== undefined && endpointPid !== null) return endpointPid;
     }
     return selectedPid;
-  }, [data, dataView, filteredEndpoints, filteredProcesses, processSearch, selectedPid]);
+  }, [data, dataView, deferredProcessSearch, filteredEndpoints, filteredProcesses, selectedPid]);
+  const graphEndpoints = useMemo(() => {
+    const candidates = dataView === 'network'
+      ? filteredEndpoints
+      : (data?.endpoints ?? []).filter(
+        (endpoint) => endpoint.pid === selectedPid || endpoint.pid === graphCenterPid,
+      );
+    return candidates.filter(
+      (endpoint) => endpoint.pid !== null && graphProcessIds.has(endpoint.pid),
+    );
+  }, [data, dataView, filteredEndpoints, graphCenterPid, graphProcessIds, selectedPid]);
 
   async function exportCurrentTopology(): Promise<void> {
     if (!data) return;
@@ -274,53 +302,50 @@ export function ExplorerPage(): React.ReactNode {
                   <SectionHeading
                     icon={<ServerRegular />}
                     title="Process list"
-                    description={`${filteredProcesses.length} of ${data.topology.nodes.length} processes discovered`}
+                    description={deferredProcessSearch.trim()
+                      ? `${filteredProcesses.length} matches with ancestor context`
+                      : `${data.topology.nodes.length} processes discovered`}
                   />
-                  <Table aria-label="Process list" className="data-table">
-                    <TableHeader><TableRow>
-                      <TableHeaderCell>Process</TableHeaderCell>
-                      <TableHeaderCell>PID</TableHeaderCell>
-                      <TableHeaderCell>Parent</TableHeaderCell>
-                      <TableHeaderCell>Network</TableHeaderCell>
-                      <TableHeaderCell>State</TableHeaderCell>
-                    </TableRow></TableHeader>
-                    <TableBody>
-                      {filteredProcesses.map((process) => (
-                        <ProcessRow
-                          key={process.pid}
-                          process={process}
-                          processes={data.topology.nodes}
-                          endpoints={data.endpoints}
-                          selected={selectedPid === process.pid}
-                          onSelect={() => setSelectedPid(process.pid)}
-                        />
-                      ))}
-                    </TableBody>
-                  </Table>
-                  {filteredProcesses.length === 0 && <p className="table-empty">No processes match “{processSearch}”.</p>}
+                  <div className="explorer-tree" role="tree" aria-label="Process hierarchy">
+                    {visibleProcessTree.map((node) => (
+                      <ProcessTreeItems
+                        key={node.process.pid}
+                        nodes={[node]}
+                        level={1}
+                        selectedPid={selectedPid}
+                        expandedPids={expandedProcesses}
+                        searching={deferredProcessSearch.trim().length > 0}
+                        endpointCounts={endpointCounts}
+                        onToggle={(pid) => setExpandedProcesses((current) => toggleSetValue(current, pid))}
+                        onSelect={setSelectedPid}
+                      />
+                    ))}
+                  </div>
+                  {filteredProcesses.length === 0 && <p className="table-empty">No processes match “{deferredProcessSearch}”.</p>}
                 </>
               )}
               {dataView === 'network' && (
                 <>
-                  <SectionHeading icon={<DataUsageRegular />} title="Network endpoints" description={`${filteredEndpoints.length} of ${data.endpoints.length} local endpoints`} />
-                  <Table aria-label="Network endpoints" className="data-table">
-                    <TableHeader><TableRow>
-                      <TableHeaderCell>Process</TableHeaderCell><TableHeaderCell>Protocol</TableHeaderCell>
-                      <TableHeaderCell>Local endpoint</TableHeaderCell><TableHeaderCell>Remote endpoint</TableHeaderCell><TableHeaderCell>State</TableHeaderCell>
-                    </TableRow></TableHeader>
-                    <TableBody>
-                      {filteredEndpoints.map((endpoint) => (
-                        <TableRow key={endpoint.id}>
-                          <TableCell>{data.topology.nodes.find((process) => process.pid === endpoint.pid)?.name ?? `PID ${endpoint.pid}`}</TableCell>
-                          <TableCell>{endpoint.protocol}</TableCell>
-                          <TableCell><code>{endpoint.localAddress}</code></TableCell>
-                          <TableCell><code>{endpoint.remoteAddress ?? '—'}</code></TableCell>
-                          <TableCell><span className="soft-badge">{endpoint.state}</span></TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                  {filteredEndpoints.length === 0 && <p className="table-empty">No endpoints match “{networkSearch}”.</p>}
+                  <SectionHeading
+                    icon={<DataUsageRegular />}
+                    title="Network endpoints"
+                    description={`${filteredEndpoints.length} endpoints across ${networkGroups.length} process groups`}
+                  />
+                  <div className="explorer-tree network-tree" role="tree" aria-label="Network endpoints grouped by process and protocol">
+                    {networkGroups.map((group) => (
+                      <NetworkTreeItems
+                        key={group.pid ?? 'unowned'}
+                        group={group}
+                        autoExpandSearch={deferredNetworkSearch.trim().length > 0 && filteredEndpoints.length <= 80}
+                        expandedProcesses={expandedNetworkProcesses}
+                        expandedProtocols={expandedNetworkProtocols}
+                        onToggleProcess={(key) => setExpandedNetworkProcesses((current) => toggleSetValue(current, key))}
+                        onToggleProtocol={(key) => setExpandedNetworkProtocols((current) => toggleSetValue(current, key))}
+                        onSelect={(pid) => { if (pid !== null) setSelectedPid(pid); }}
+                      />
+                    ))}
+                  </div>
+                  {filteredEndpoints.length === 0 && <p className="table-empty">No endpoints match “{deferredNetworkSearch}”.</p>}
                 </>
               )}
               {dataView === 'details' && (
@@ -337,28 +362,176 @@ export function ExplorerPage(): React.ReactNode {
   );
 }
 
-function ProcessRow({
-  process,
-  processes,
-  endpoints,
-  selected,
+function toggleSetValue<T>(current: Set<T>, value: T): Set<T> {
+  const next = new Set(current);
+  if (next.has(value)) next.delete(value);
+  else next.add(value);
+  return next;
+}
+
+function ProcessTreeItems({
+  nodes,
+  level,
+  selectedPid,
+  expandedPids,
+  searching,
+  endpointCounts,
+  onToggle,
   onSelect,
 }: {
-  process: ProcessRecord;
-  processes: ProcessRecord[];
-  endpoints: NetworkEndpoint[];
-  selected: boolean;
-  onSelect: () => void;
+  nodes: ReturnType<typeof buildProcessTree>;
+  level: number;
+  selectedPid: number;
+  expandedPids: Set<number>;
+  searching: boolean;
+  endpointCounts: Map<number, number>;
+  onToggle: (pid: number) => void;
+  onSelect: (pid: number) => void;
 }): React.ReactNode {
-  const parentName = processes.find((candidate) => candidate.pid === process.parentPid)?.name ?? '—';
-  const endpoint = endpoints.find((candidate) => candidate.pid === process.pid);
   return (
-    <TableRow className={selected ? 'process-row process-row--selected' : 'process-row'} onClick={onSelect}>
-      <TableCell><Button appearance="subtle" size="small" onClick={onSelect}>{process.name}</Button></TableCell>
-      <TableCell>{process.pid}</TableCell>
-      <TableCell>{parentName}</TableCell>
-      <TableCell>{endpoint?.localAddress ?? '—'}</TableCell>
-      <TableCell><span className="status-pill status-pill--small"><span className="status-pill__dot" />{process.state}</span></TableCell>
-    </TableRow>
+    <>
+      {nodes.map((node) => {
+        const { process, children } = node;
+        const isExpanded = children.length > 0 && (searching || expandedPids.has(process.pid));
+        return (
+          <div
+            key={process.pid}
+            className="tree-node"
+            role="treeitem"
+            aria-level={level}
+            aria-expanded={children.length > 0 ? isExpanded : undefined}
+            aria-selected={selectedPid === process.pid}
+          >
+            <div className={`tree-row${selectedPid === process.pid ? ' tree-row--selected' : ''}${node.matchesSearch && searching ? ' tree-row--match' : ''}`}>
+              <span className="tree-indent" style={{ '--tree-level': level } as React.CSSProperties} />
+              {children.length > 0
+                ? (
+                  <button
+                    type="button"
+                    className="tree-toggle"
+                    aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${process.name}`}
+                    onClick={() => onToggle(process.pid)}
+                  >
+                    {isExpanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
+                  </button>
+                )
+                : <span className="tree-toggle-spacer" />}
+              <button type="button" className="tree-process" onClick={() => onSelect(process.pid)}>
+                <strong>{process.name}</strong>
+                <span>PID {process.pid} · {process.user}</span>
+              </button>
+              <span className="tree-summary">
+                {endpointCounts.get(process.pid) ?? 0} sockets
+                {node.matchingProcessCount > 1 && (
+                  <> · {node.matchingProcessCount} {searching ? 'matches' : 'processes'}</>
+                )}
+              </span>
+              <span className="soft-badge">{process.state}</span>
+            </div>
+            {isExpanded && children.length > 0 && (
+              <div role="group" className="tree-children">
+                <ProcessTreeItems
+                  nodes={children}
+                  level={level + 1}
+                  selectedPid={selectedPid}
+                  expandedPids={expandedPids}
+                  searching={searching}
+                  endpointCounts={endpointCounts}
+                  onToggle={onToggle}
+                  onSelect={onSelect}
+                />
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function NetworkTreeItems({
+  group,
+  autoExpandSearch,
+  expandedProcesses,
+  expandedProtocols,
+  onToggleProcess,
+  onToggleProtocol,
+  onSelect,
+}: {
+  group: ReturnType<typeof groupNetworkEndpoints>[number];
+  autoExpandSearch: boolean;
+  expandedProcesses: Set<string>;
+  expandedProtocols: Set<string>;
+  onToggleProcess: (key: string) => void;
+  onToggleProtocol: (key: string) => void;
+  onSelect: (pid: number | null) => void;
+}): React.ReactNode {
+  const processKey = group.pid === null ? 'unowned' : `pid:${group.pid}`;
+  const processExpanded = autoExpandSearch || expandedProcesses.has(processKey);
+  const processName = group.process?.name ?? (group.pid === null ? 'Unattributed' : `PID ${group.pid}`);
+
+  return (
+    <div className="tree-node" role="treeitem" aria-level={1} aria-expanded={processExpanded}>
+      <div className="tree-row network-tree-row">
+        <button
+          type="button"
+          className="tree-toggle"
+          aria-label={`${processExpanded ? 'Collapse' : 'Expand'} ${processName}`}
+          onClick={() => onToggleProcess(processKey)}
+        >
+          {processExpanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
+        </button>
+        <button type="button" className="tree-process" onClick={() => onSelect(group.pid)}>
+          <strong>{processName}</strong>
+          <span>{group.pid === null ? 'No owning PID' : `PID ${group.pid}`}</span>
+        </button>
+        <span className="tree-summary">{group.endpointCount} endpoints</span>
+      </div>
+      {processExpanded && (
+        <div role="group" className="tree-children">
+          {group.protocols.map((protocolGroup) => {
+            const protocolKey = `${processKey}:${protocolGroup.protocol}`;
+            const protocolExpanded = autoExpandSearch || expandedProtocols.has(protocolKey);
+            return (
+              <div
+                key={protocolGroup.protocol}
+                className="tree-node"
+                role="treeitem"
+                aria-level={2}
+                aria-expanded={protocolExpanded}
+              >
+                <div className="tree-row network-tree-row">
+                  <span className="tree-indent" style={{ '--tree-level': 2 } as React.CSSProperties} />
+                  <button
+                    type="button"
+                    className="tree-toggle"
+                    aria-label={`${protocolExpanded ? 'Collapse' : 'Expand'} ${protocolGroup.protocol}`}
+                    onClick={() => onToggleProtocol(protocolKey)}
+                  >
+                    {protocolExpanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
+                  </button>
+                  <strong className="network-protocol">{protocolGroup.protocol}</strong>
+                  <span className="tree-summary">{protocolGroup.endpoints.length} endpoints</span>
+                </div>
+                {protocolExpanded && (
+                  <div role="group" className="tree-children">
+                    {protocolGroup.endpoints.map((endpoint) => (
+                      <div className="network-endpoint-row" key={endpoint.id} role="treeitem" aria-level={3}>
+                        <span className="tree-indent" style={{ '--tree-level': 3 } as React.CSSProperties} />
+                        <span className="network-endpoint-address">
+                          <code>{endpoint.localAddress}</code>
+                          {endpoint.remoteAddress && <span>→ <code>{endpoint.remoteAddress}</code></span>}
+                        </span>
+                        <span className="soft-badge">{endpoint.state}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }

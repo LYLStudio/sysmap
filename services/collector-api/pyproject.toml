@@ -19,6 +19,7 @@ sysmap-collector = "app.main:main"
 dev = [
     "debugpy>=1.8",
     "httpx>=0.27",
+    "pyinstaller>=6.16,<7.0",
     "pytest>=8.0",
     "ruff>=0.11",
 ]

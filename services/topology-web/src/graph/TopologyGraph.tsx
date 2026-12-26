@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import { Quaternion, Vector3 } from 'three';
 import type { NetworkEndpoint } from '../types/topology';
 import type { ProcessRecord, TopologyEdge } from '../types/topology';
+import { layoutEndpointPositions, layoutTopology } from '../utils/topologyLayout';
 
 type Point = [number, number, number];
 
@@ -153,29 +154,16 @@ export function TopologyGraph({
   const processLabels = useRef(new Map<number, HTMLButtonElement>());
   const endpointLabels = useRef(new Map<string, HTMLSpanElement>());
   const [hoveredPid, setHoveredPid] = useState<number | null>(null);
-  const positions = useMemo(() => {
-    const map = new Map<number, Point>();
-    const center = processes.find((process) => process.pid === centerPid)
-      ?? processes.find((process) => process.parentPid === null)
-      ?? processes[0];
-    if (!center) return map;
-    map.set(center.pid, [0, 1.25, 0]);
-    const descendants = processes.filter((process) => process.pid !== center.pid);
-    descendants.forEach((process, index) => {
-      const angle = (index / Math.max(descendants.length, 1)) * Math.PI * 2;
-      const radius = process.parentPid === center.pid ? 2.5 : 3.9;
-      const level = process.parentPid === center.pid ? 0 : -0.75;
-      map.set(process.pid, [Math.cos(angle) * radius, level + Math.sin(angle) * 0.9, 0]);
-    });
-    return map;
-  }, [centerPid, processes]);
-  const endpointPositions = useMemo(
-    () => new Map(endpoints.map((endpoint, index) => [
-      endpoint.id,
-      [3.35, 1.25 - index * 0.68, -0.5] as Point,
-    ])),
-    [endpoints],
+  const layout = useMemo(
+    () => layoutTopology(processes, edges, centerPid),
+    [centerPid, edges, processes],
   );
+  const positions = layout.positions;
+  const endpointPositions = useMemo(
+    () => layoutEndpointPositions(endpoints, positions),
+    [endpoints, positions],
+  );
+  const cameraDistance = Math.max(10, (layout.radius + 1) * 2.8);
   const visibleProcessLabels = useMemo(
     () => processes.length <= 14
       ? new Set(processes.map((process) => process.pid))
@@ -197,7 +185,7 @@ export function TopologyGraph({
 
   return (
     <div className="topology-canvas" aria-label="Interactive 3D process topology">
-      <Canvas camera={{ position: [0, 0, 10], fov: 42 }} dpr={[1, 1.75]} gl={{ alpha: true }}>
+      <Canvas camera={{ position: [0, 0, cameraDistance], fov: 42 }} dpr={[1, 1.75]} gl={{ alpha: true }}>
         <GraphLabelProjector
           processes={processes}
           endpoints={endpoints}
@@ -211,7 +199,7 @@ export function TopologyGraph({
         <ambientLight intensity={1.4} />
         <pointLight position={[4, 6, 5]} intensity={22} color="#b8f1ff" />
         <pointLight position={[-4, -4, 3]} intensity={10} color="#72c9bd" />
-        <OrbitControls enableDamping minDistance={6} maxDistance={17} />
+        <OrbitControls enableDamping minDistance={3} maxDistance={cameraDistance * 2.5} />
         <gridHelper args={[11, 22, '#d8e5ed', '#e8eff4']} position={[0, -2.1, -1]} />
         {edges.map((edge) => {
           const start = positions.get(edge.sourcePid);

@@ -5,10 +5,10 @@ SysMap is a local-first Linux process and network relationship explorer.
 ## Run the API
 
 ```bash
-uv --directory services/collector-api run sysmap-collector
+uv --directory services/collector-api run sysmap-collector --port 8000
 ```
 
-The API binds to `127.0.0.1:8000`. Open `http://127.0.0.1:8000/api/docs`.
+The API binds to `127.0.0.1:8000`.
 
 ## Run the web UI
 
@@ -17,6 +17,32 @@ npm --prefix services/topology-web run dev
 ```
 
 Open the localhost URL printed by Vite.
+
+## Offline portable deployment (Linux)
+
+Build the self-contained bundle on a Linux build machine with the frontend
+dependencies and `uv` available:
+
+```bash
+bash scripts/build-portable.sh
+```
+
+The archive is written to `dist/portable/sysmap-linux-<architecture>.tar.gz`.
+Copy it to the target host, extract it, and run the executable as the ordinary
+user:
+
+```bash
+tar -xzf sysmap-linux-<architecture>.tar.gz
+./sysmap-linux-<architecture>/sysmap
+```
+
+The portable folder includes the UI, Python runtime, and API dependencies; the
+target does not need Python, Node.js, Docker, an internet connection, or package
+installation. It reads only the current user's accessible `/proc` data and
+binds to loopback. Open the printed `http://127.0.0.1:<port>` URL in a browser
+already available on the host. Build once per target Linux architecture; for
+the widest glibc compatibility, build on the oldest supported Linux
+distribution.
 
 ## Run tests
 
@@ -32,8 +58,7 @@ Open the workspace root and choose **Debug All Services** in Run and Debug, or
 select **Linux Collector API (debug)** or **Topology Web UI (debug)** to launch
 one service. The compound configuration starts the API before the Vite UI and
 attaches the Python debugger. Install the recommended Python extensions from
-`.vscode/extensions.json`; frontend browser debugging also requires Google
-Chrome.
+`.vscode/extensions.json`; frontend browser debugging requires a local browser.
 
 With the API running, the per-endpoint smoke-test scripts are in
 `api-test-collections/linux-collector-api/`. For example:

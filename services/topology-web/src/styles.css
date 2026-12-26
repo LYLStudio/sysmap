@@ -1,5 +1,5 @@
 :root {
-  font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -53,7 +53,7 @@ body {
   min-height: 100vh;
   background: var(--page-surface);
   color: var(--main-text);
-  font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 14px;
 }
 button, input { font: inherit; }
@@ -62,7 +62,7 @@ a { color: inherit; text-decoration: none; }
   min-height: 100vh;
   background: var(--page-surface);
   color: var(--main-text);
-  font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 :root[data-theme="dark"] body { background: var(--page-surface); }
 .app-frame { min-height: 100vh; display: flex; flex-direction: column; }
@@ -213,7 +213,7 @@ a { color: inherit; text-decoration: none; }
 .details-list dt { color: var(--muted-text); }
 .details-list dd { margin: 0; font-weight: 600; text-align: right; }
 .command-block { display: flex; flex-direction: column; gap: 7px; padding: 11px 0 14px; border-bottom: 1px solid var(--line-color); font-size: 11px; }
-code { overflow-wrap: anywhere; padding: 2px 4px; border-radius: 3px; color: var(--main-text); background: var(--sunken-surface); font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 10px; }
+code { overflow-wrap: anywhere; padding: 2px 4px; border-radius: 3px; color: var(--main-text); background: var(--sunken-surface); font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 10px; }
 .endpoint-list { display: flex; flex-direction: column; gap: 7px; padding-top: 12px; font-size: 11px; }
 .endpoint-list .fui-Body1 { margin: 0; color: var(--muted-text); }
 .endpoint-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 10px; }
@@ -241,6 +241,28 @@ code { overflow-wrap: anywhere; padding: 2px 4px; border-radius: 3px; color: var
 .process-row--selected { background: color-mix(in srgb, var(--brand-primary) 7%, transparent); }
 .data-table .fui-Button { min-height: 25px; padding-inline: 3px; color: var(--brand-primary); font-size: 11px; }
 .table-empty { padding: 20px; text-align: center; }
+.explorer-tree { display: flex; max-height: 540px; flex-direction: column; overflow: auto; border-top: 1px solid var(--line-color); }
+.tree-node { min-width: 0; }
+.tree-row, .network-endpoint-row { display: flex; min-height: 39px; align-items: center; gap: 8px; padding: 4px 9px; border-bottom: 1px solid var(--line-color); }
+.tree-row:hover, .network-endpoint-row:hover { background: color-mix(in srgb, var(--brand-primary) 4%, transparent); }
+.tree-row--selected { background: color-mix(in srgb, var(--brand-primary) 8%, transparent); }
+.tree-row--match > .tree-process strong { color: var(--brand-primary); }
+.tree-indent { flex: 0 0 auto; }
+.tree-toggle, .tree-toggle-spacer { display: grid; width: 22px; height: 22px; flex: 0 0 22px; place-items: center; border: 0; border-radius: 4px; color: var(--muted-text); background: transparent; }
+.tree-toggle { cursor: pointer; }
+.tree-toggle:hover { color: var(--brand-primary); background: var(--sunken-surface); }
+.tree-toggle svg { width: 14px; height: 14px; }
+.tree-process { min-width: 0; flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 2px 0; border: 0; color: var(--main-text); background: transparent; cursor: pointer; text-align: left; }
+.tree-process strong { max-width: 100%; overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.tree-process > span { color: var(--muted-text); font-size: 9px; }
+.tree-summary { flex: 0 0 auto; color: var(--muted-text); font-size: 9px; white-space: nowrap; }
+.tree-children { margin-left: 18px; border-left: 1px solid var(--line-color); }
+.network-tree-row { min-height: 36px; }
+.network-protocol { min-width: 45px; color: var(--brand-primary); font-size: 10px; }
+.network-endpoint-row { min-height: 34px; padding-inline: 9px; }
+.network-endpoint-address { min-width: 0; flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 9px; }
+.network-endpoint-address code { font-size: 9px; }
+.network-endpoint-row .soft-badge { font-size: 9px; }
 .snapshots-page { gap: 15px; }
 .snapshot-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .snapshot-actions > div { display: flex; gap: 8px; }

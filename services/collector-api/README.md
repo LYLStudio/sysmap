@@ -10,9 +10,10 @@ without an owning PID. Local TCP
 client-to-server relationships are shown only when both sides and the server
 listener can be identified.
 
-## Requirements and run
+## Development requirements and run
 
-Python 3.11 or newer is required. From this directory:
+Python 3.11 or newer is required. To run the API during development, from this
+directory:
 
 ```sh
 python3.14 -m venv .venv
@@ -22,19 +23,33 @@ python -m app
 ```
 
 The workspace was validated using CPython 3.14.10. Substitute any available
-Python 3.11+ executable for `python3.14`.
-The supported entrypoint listens only on `127.0.0.1:8000`. Interactive API docs
-are at <http://127.0.0.1:8000/api/docs>; OpenAPI JSON is at
-<http://127.0.0.1:8000/api/openapi.json>. Do not launch it with `sudo`: it uses
-the invoking user's existing `/proc` access without privilege elevation. When
-running in a container, the image uses an unprivileged UID and the Compose port
-is bound to host loopback. To associate container processes with the host user's
-readable `/proc` entries, run Compose with
-`LOCAL_UID=$(id -u) LOCAL_GID=$(id -g)`; inaccessible process metadata remains
-unavailable rather than being read using elevated permissions. The collector
-uses `HOST_PROC` when set (for example, the read-only host `/proc` mount in
-Compose), and defaults to `/proc`. No authentication is provided because the API
-is intended for local use only.
+Python 3.11+ executable for `python3.14`. The entrypoint listens only on
+`127.0.0.1:8000` by default; `--port` selects a different loopback port. Do not
+launch it with `sudo`: it uses the invoking user's existing `/proc` access
+without privilege elevation. When running in a container, the image uses an
+unprivileged UID and the Compose port is bound to host loopback. To associate
+container processes with the host user's readable `/proc` entries, run Compose
+with `LOCAL_UID=$(id -u) LOCAL_GID=$(id -g)`; inaccessible process metadata
+remains unavailable rather than being read using elevated permissions. The
+collector uses `HOST_PROC` when set (for example, the read-only host `/proc`
+mount in Compose), and defaults to `/proc`.
+
+## Offline portable deployment
+
+From the repository root, build a portable Linux executable and archive:
+
+```sh
+bash scripts/build-portable.sh
+```
+
+The build uses npm and `uv` on the build machine and writes
+`dist/portable/sysmap-linux-<architecture>.tar.gz`. Copy the archive to the
+target, extract it, and run `sysmap-linux-<architecture>/sysmap` as the ordinary
+user. The portable folder contains the UI, Python runtime, and API dependencies;
+the target needs no Python, Node.js, Docker, dependency installation, or
+internet connection. The API serves local bundled assets and binds to loopback.
+Interactive API docs are disabled because their default browser UI loads
+third-party resources.
 
 ## Routes
 

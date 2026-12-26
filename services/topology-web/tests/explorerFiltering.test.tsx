@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../src/api';
 import type { NetworkEndpoint, ProcessRecord, Topology, TopologyEdge } from '../src/types/topology';
@@ -165,5 +165,25 @@ describe('Explorer filters', () => {
       expect(graph).toHaveAttribute('data-pids', '1');
       expect(graph).toHaveAttribute('data-endpoints', '0.0.0.0:53');
     });
+  });
+
+  it('groups network search results by owning process and protocol', async () => {
+    render(<ExplorerPage />);
+    await screen.findByTestId('topology-graph');
+    fireEvent.click(screen.getAllByRole('tab', { name: 'Network' })[0]);
+    const tree = screen.getByRole('tree', {
+      name: 'Network endpoints grouped by process and protocol',
+    });
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search network endpoints' }), {
+      target: { value: 'worker' },
+    });
+
+    await waitFor(() => {
+      expect(within(tree).getByText('worker')).toBeInTheDocument();
+      expect(within(tree).getByText('TCP')).toBeInTheDocument();
+      expect(within(tree).getByText('127.0.0.1:8080')).toBeInTheDocument();
+    });
+    expect(screen.getByText('1 endpoints across 1 process groups')).toBeInTheDocument();
   });
 });

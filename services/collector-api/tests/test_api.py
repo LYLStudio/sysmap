@@ -1,9 +1,11 @@
 from datetime import datetime, timezone
+from pathlib import Path
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api import routes as api_routes
-from app.main import app
+from app.main import app, mount_web_ui
 from app.model.topology import (
     NetworkEndpoint,
     ProcessInfo,
@@ -83,7 +85,29 @@ def test_openapi_and_health_endpoints_are_available() -> None:
     assert "/api/topology" in schema.json()["paths"]
     assert "/api/snapshots" in schema.json()["paths"]
     assert "/api/snapshots/{snapshotId}/export" in schema.json()["paths"]
-    assert client.get("/api/docs").status_code == 200
+    assert client.get("/api/docs").status_code == 404
+
+
+def test_bundled_web_ui_serves_spa_and_local_assets(tmp_path: Path) -> None:
+    web_root = tmp_path / "web"
+    assets = web_root / "assets"
+    assets.mkdir(parents=True)
+    (web_root / "index.html").write_text("<main>offline SysMap</main>")
+    (assets / "app.js").write_text("console.log('local');")
+    web_app = FastAPI()
+    mount_web_ui(web_app, web_root)
+    web_client = TestClient(web_app)
+
+    page = web_client.get("/explorer")
+    script = web_client.get("/assets/app.js")
+    unknown_api = web_client.get("/api/not-a-route")
+
+    assert page.status_code == 200
+    assert "offline SysMap" in page.text
+    assert script.status_code == 200
+    assert script.text == "console.log('local');"
+    assert unknown_api.status_code == 404
+    assert "offline SysMap" not in unknown_api.text
 
 
 def test_health_uses_configured_host_proc_root(tmp_path, monkeypatch) -> None:
