@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.api import routes as api_routes
 from app.main import app, mount_web_ui
+from app.model.fleet import FleetHostSnapshot, FleetTopologyResponse
 from app.model.topology import (
     NetworkEndpoint,
     ProcessInfo,
@@ -14,7 +15,7 @@ from app.model.topology import (
     TopologySnapshot,
 )
 
-client = TestClient(app)
+client = TestClient(app, client=("127.0.0.1", 50000))
 
 
 def _snapshot() -> dict:
@@ -154,6 +155,62 @@ def test_discovery_routes_return_processes_topology_and_endpoints(monkeypatch) -
     assert [endpoint["id"] for endpoint in detail.json()["endpoints"]] == [
         "endpoint:tcp:123:2"
     ]
+
+
+def test_fleet_route_returns_host_snapshots_and_network_links(monkeypatch) -> None:
+    local = _live_snapshot()
+    peer = FleetHostSnapshot(
+        id="peer-1",
+        name="database",
+        host="db-host",
+        status="online",
+        topology=local,
+    )
+    monkeypatch.setattr(
+        api_routes,
+        "collect_fleet",
+        lambda: FleetTopologyResponse(
+            hosts=[
+                FleetHostSnapshot(
+                    id="local",
+                    name="app-host",
+                    host="app-host",
+                    status="online",
+                    topology=local,
+                ),
+                peer,
+            ],
+            network_links=[],
+        ),
+    )
+
+    response = client.get("/api/fleet/topology")
+
+    assert response.status_code == 200
+    assert [host["id"] for host in response.json()["hosts"]] == ["local", "peer-1"]
+    assert response.json()["hosts"][1]["topology"]["host"] == "fixture-host"
+    assert response.json()["networkLinks"] == []
+
+
+def test_peer_topology_requires_token_and_remote_api_is_restricted(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    token = "peer-secret-" * 4
+    monkeypatch.setenv("SYSMAP_PEER_TOKEN", token)
+    monkeypatch.setattr(api_routes, "build_topology", _live_snapshot)
+    remote_client = TestClient(app, client=("192.0.2.1", 12345))
+
+    unauthorized = remote_client.get("/api/peer/topology")
+    blocked = remote_client.get("/api/topology")
+    authorized = remote_client.get(
+        "/api/peer/topology",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert unauthorized.status_code == 401
+    assert blocked.status_code == 403
+    assert authorized.status_code == 200
+    assert authorized.json()["host"] == "fixture-host"
 
 
 def test_process_not_found_uses_standard_error_shape() -> None:

@@ -20,7 +20,10 @@ describe('useThemeMode', () => {
     const { result } = renderHook(() => useThemeMode());
 
     expect(document.documentElement).toHaveAttribute('data-theme', 'dark');
-    act(() => result.current.toggleTheme());
+    act(() => {
+      result.current.toggleTheme();
+      expect(document.documentElement).toHaveAttribute('data-theme', 'light');
+    });
     expect(document.documentElement).toHaveAttribute('data-theme', 'light');
   });
 });

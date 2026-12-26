@@ -1,6 +1,9 @@
 import type { ApiClient } from './types';
 import type {
   HostHealth,
+  FleetHostTopology,
+  FleetNetworkLink,
+  FleetTopology,
   NetworkEndpoint,
   ProcessDetails,
   ProcessRecord,
@@ -170,6 +173,70 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
   return body;
 }
 
+function parseFleetHost(value: unknown): FleetHostTopology {
+  if (
+    !isObject(value)
+    || typeof value.id !== 'string'
+    || typeof value.name !== 'string'
+    || typeof value.host !== 'string'
+    || (value.status !== 'online' && value.status !== 'unreachable')
+    || !(value.topology === null || isObject(value.topology))
+    || !isNullableString(value.error)
+  ) {
+    throw new Error('The collector returned an invalid fleet host.');
+  }
+  return {
+    id: value.id,
+    name: value.name,
+    host: value.host,
+    status: value.status,
+    topology: value.topology === null ? null : parseTopology(value.topology),
+    error: value.error,
+  };
+}
+
+function parseFleetNetworkLink(value: unknown): FleetNetworkLink {
+  if (
+    !isObject(value)
+    || typeof value.id !== 'string'
+    || typeof value.sourceHostId !== 'string'
+    || typeof value.sourceHost !== 'string'
+    || typeof value.sourcePid !== 'number'
+    || typeof value.sourceEndpointId !== 'string'
+    || typeof value.sourceAddress !== 'string'
+    || typeof value.targetHostId !== 'string'
+    || typeof value.targetHost !== 'string'
+    || typeof value.targetPid !== 'number'
+    || typeof value.targetEndpointId !== 'string'
+    || typeof value.targetAddress !== 'string'
+  ) {
+    throw new Error('The collector returned an invalid cross-host network link.');
+  }
+  return {
+    id: value.id,
+    sourceHostId: value.sourceHostId,
+    sourceHost: value.sourceHost,
+    sourcePid: value.sourcePid,
+    sourceEndpointId: value.sourceEndpointId,
+    sourceAddress: value.sourceAddress,
+    targetHostId: value.targetHostId,
+    targetHost: value.targetHost,
+    targetPid: value.targetPid,
+    targetEndpointId: value.targetEndpointId,
+    targetAddress: value.targetAddress,
+  };
+}
+
+function parseFleetTopology(value: unknown): FleetTopology {
+  if (!isObject(value) || !Array.isArray(value.hosts) || !Array.isArray(value.networkLinks)) {
+    throw new Error('The collector returned an invalid fleet topology.');
+  }
+  return {
+    hosts: value.hosts.map(parseFleetHost),
+    networkLinks: value.networkLinks.map(parseFleetNetworkLink),
+  };
+}
+
 function toProcessRecord(process: SnapshotProcess): ProcessRecord {
   const state = process.state?.toUpperCase();
   const normalizedState = state === 'R'
@@ -316,6 +383,9 @@ function snapshotForExport(value: unknown): TopologySnapshot {
 export const liveClient: ApiClient = {
   async getHealth() {
     return parseHealth(await request('/health'));
+  },
+  async getFleetTopology() {
+    return parseFleetTopology(await request('/fleet/topology'));
   },
   async getTopology() {
     return toTopology(parseTopology(await request('/topology')));

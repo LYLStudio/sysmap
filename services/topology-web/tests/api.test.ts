@@ -136,6 +136,52 @@ describe('live topology API', () => {
     expect(result.edges).toEqual([{ sourcePid: 12, targetPid: 30, kind: 'network' }]);
   });
 
+  it('parses host-scoped fleet topology and cross-host process links', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({
+      hosts: [
+        {
+          id: 'app',
+          name: 'application',
+          host: 'app-01',
+          status: 'online',
+          topology,
+          error: null,
+        },
+        {
+          id: 'database',
+          name: 'database',
+          host: 'db-01',
+          status: 'online',
+          topology,
+          error: null,
+        },
+      ],
+      networkLinks: [{
+        id: 'link-1',
+        sourceHostId: 'app',
+        sourceHost: 'application',
+        sourcePid: 12,
+        sourceEndpointId: 'endpoint:client',
+        sourceAddress: '10.0.0.1:50000',
+        targetHostId: 'database',
+        targetHost: 'database',
+        targetPid: 12,
+        targetEndpointId: 'endpoint:server',
+        targetAddress: '10.0.0.2:5432',
+      }],
+    }));
+
+    const fleet = await api.getFleetTopology();
+
+    expect(fleet.hosts.map((host) => host.id)).toEqual(['app', 'database']);
+    expect(fleet.networkLinks[0]).toMatchObject({
+      sourceHostId: 'app',
+      sourcePid: 12,
+      targetHostId: 'database',
+      targetPid: 12,
+    });
+  });
+
   it('maps process details and returns null for a process not found response', async () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(jsonResponse({

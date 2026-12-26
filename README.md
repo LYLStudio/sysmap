@@ -44,6 +44,15 @@ already available on the host. Build once per target Linux architecture; for
 the widest glibc compatibility, build on the oldest supported Linux
 distribution.
 
+For optional multi-host collection, configure only named peer collectors in
+`~/.config/sysmap/hosts.json` on the central machine. Remote collectors require
+an explicitly requested non-loopback bind, a 32+ character bearer token, and
+TLS; their remote API exposes only read-only topology collection. See
+[Collector API multi-host setup](services/collector-api/README.md#explicit-multi-host-collection)
+for the certificate, token, and configuration details. PIDs are host-scoped,
+and cross-host connections are shown only when the TCP endpoints and listening
+server process can be verified on both machines.
+
 ## Run tests
 
 ```bash

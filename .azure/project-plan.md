@@ -34,7 +34,7 @@
 | **Test Command** | python -m pytest |
 | **Orchestration** | docker-compose |
 
-The local collector is read-only and least-privileged. It discovers selected processes and their parent/child relationships, normalizes process metadata and network endpoints into an extensible topology model, exposes local HTTP APIs, and imports or exports JSON snapshots. It must bind to localhost by default and never provide remote control or cloud synchronization.
+The collector is read-only and least-privileged. It discovers processes and their parent/child relationships, normalizes process metadata and network endpoints into a topology model, exposes local HTTP APIs, and imports or exports JSON snapshots. It binds to localhost by default and never provides remote control or cloud synchronization. Optional multi-host collection contacts only peers explicitly listed in a local configuration file; remote collectors require TLS and bearer authentication, and PIDs are scoped by host.
 
 ---
 
@@ -180,11 +180,13 @@ project-root/
 |---|--------|------|-------------|-------------|--------------|-------------|
 | 1 | GET | `/api/health` | Report local collector health | — | `{ status, services, host }` | 200, 503 |
 | 2 | GET | `/api/topology` | Return a normalized process and network topology | — | `{ host, capturedAt, nodes, edges }` | 200 |
-| 3 | GET | `/api/processes` | List processes and optional parent or network filters | — | `{ processes }` | 200, 422 |
-| 4 | GET | `/api/processes/{pid}` | Return process metadata and relationships | — | `{ process, parents, children, endpoints }` | 200, 404 |
-| 5 | GET | `/api/network/endpoints` | List normalized network communication endpoints | — | `{ endpoints }` | 200 |
-| 6 | POST | `/api/snapshots/import` | Validate and import a local JSON snapshot | `{ snapshot }` | `{ snapshotId, nodes, edges }` | 200, 422 |
-| 7 | GET | `/api/snapshots/{snapshotId}/export` | Export a topology snapshot as JSON | — | `{ host, capturedAt, nodes, edges }` | 200, 404 |
+| 3 | GET | `/api/fleet/topology` | Collect the local topology and explicitly configured peer topologies; report verified cross-host TCP links | — | `{ hosts, networkLinks }` | 200, 500 |
+| 4 | GET | `/api/peer/topology` | Return read-only peer topology to an authenticated central collector | Bearer token | `{ host, capturedAt, nodes, edges }` | 200, 401, 503 |
+| 5 | GET | `/api/processes` | List processes and optional parent or network filters | — | `{ processes }` | 200, 422 |
+| 6 | GET | `/api/processes/{pid}` | Return process metadata and relationships | — | `{ process, parents, children, endpoints }` | 200, 404 |
+| 7 | GET | `/api/network/endpoints` | List normalized network communication endpoints | — | `{ endpoints }` | 200 |
+| 8 | POST | `/api/snapshots/import` | Validate and import a local JSON snapshot | `{ snapshot }` | `{ snapshotId, nodes, edges }` | 200, 422 |
+| 9 | GET | `/api/snapshots/{snapshotId}/export` | Export a topology snapshot as JSON | — | `{ host, capturedAt, nodes, edges }` | 200, 404 |
 
 All errors use this shape:
 ```json

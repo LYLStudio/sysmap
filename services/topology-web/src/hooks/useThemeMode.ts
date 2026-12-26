@@ -34,6 +34,7 @@ export function useThemeMode(): {
   function toggleTheme(): void {
     const activeTheme = mode === 'system' ? systemTheme : mode;
     const nextMode: ThemeMode = activeTheme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = nextMode;
     window.localStorage.setItem('app-theme', nextMode);
     setMode(nextMode);
   }

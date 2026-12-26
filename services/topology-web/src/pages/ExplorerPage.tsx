@@ -22,6 +22,7 @@ import {
 import { useCallback, useDeferredValue, useMemo, useState } from 'react';
 import { api } from '../api';
 import { AsyncState } from '../components/AsyncState';
+import { FleetTopologyPanel } from '../components/FleetTopologyPanel';
 import { SectionHeading } from '../components/SectionHeading';
 import { TopologyGraph } from '../graph/TopologyGraph';
 import { useAsyncData } from '../hooks/useAsyncData';
@@ -68,7 +69,9 @@ export function ExplorerPage(): React.ReactNode {
     },
     [],
   );
+  const loadFleet = useCallback(() => api.getFleetTopology(), []);
   const request = useAsyncData(loadExplorer);
+  const fleetRequest = useAsyncData(loadFleet);
   const detailsLoader = useCallback(() => api.getProcess(selectedPid), [selectedPid]);
   const detailsRequest = useAsyncData(detailsLoader);
   const data = request.data;
@@ -182,7 +185,11 @@ export function ExplorerPage(): React.ReactNode {
           <p>Inspect process lineage and local network relationships.</p>
         </div>
         <div className="page-actions">
-          <Button appearance="secondary" icon={<ArrowClockwiseRegular />} onClick={request.retry}>
+          <Button
+            appearance="secondary"
+            icon={<ArrowClockwiseRegular />}
+            onClick={() => { request.retry(); fleetRequest.retry(); }}
+          >
             Refresh topology
           </Button>
           <Button appearance="primary" icon={<ArrowDownloadRegular />} onClick={() => void exportCurrentTopology()}>
@@ -192,6 +199,17 @@ export function ExplorerPage(): React.ReactNode {
       </header>
 
       {exportError && <MessageBar intent="error"><MessageBarBody>{exportError}</MessageBarBody></MessageBar>}
+      {fleetRequest.status === 'error' && (
+        <MessageBar intent="warning">
+          <MessageBarBody>Multi-host collection failed: {fleetRequest.error?.message}</MessageBarBody>
+        </MessageBar>
+      )}
+      {fleetRequest.status === 'loading' && (
+        <p className="fleet-loading" role="status">Collecting configured host topologies…</p>
+      )}
+      {fleetRequest.status === 'success' && fleetRequest.data && (
+        <FleetTopologyPanel fleet={fleetRequest.data} />
+      )}
       <AsyncState
         status={request.status}
         error={request.error}

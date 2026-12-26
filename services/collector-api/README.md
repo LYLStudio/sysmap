@@ -34,6 +34,47 @@ remains unavailable rather than being read using elevated permissions. The
 collector uses `HOST_PROC` when set (for example, the read-only host `/proc`
 mount in Compose), and defaults to `/proc`.
 
+## Explicit multi-host collection
+
+Multi-host collection is opt-in. On each remote host, run the collector with a
+long random bearer token, a trusted TLS certificate, and an explicit network
+bind address. It continues to bind to loopback by default; non-loopback binds
+are rejected unless both TLS files and a token of at least 32 characters are
+provided. Remote API access is limited to the authenticated, read-only
+`/api/peer/topology` endpoint.
+
+```sh
+SYSMAP_PEER_TOKEN='<same-secret-configured-on-the-central-host>' \
+  ./sysmap --host 10.0.0.22 --port 8443 \
+  --ssl-certfile /path/to/collector.crt \
+  --ssl-keyfile /path/to/collector.key
+```
+
+On the central host, create `~/.config/sysmap/hosts.json` (or set
+`SYSMAP_HOSTS_FILE` to another path) with only the peers to collect:
+
+```json
+{
+  "hosts": [
+    {
+      "id": "database-01",
+      "name": "Database 01",
+      "url": "https://10.0.0.22:8443",
+      "token": "<at-least-32-character-random-secret>"
+    }
+  ]
+}
+```
+
+Protect this file (`chmod 600`) because it contains peer credentials. The
+central host must trust the certificate issuer; set `SSL_CERT_FILE` to the
+trusted CA bundle when it is not already in the system trust store. The UI
+shows each configured host's collection status. A failed peer does not prevent
+the other hosts from being displayed. Cross-host links are reported only when
+both hosts expose reciprocal live TCP socket tuples and the server-side process
+has a matching listener; PIDs are always scoped to a host. No discovery scan,
+cloud service, or package installation is used.
+
 ## Offline portable deployment
 
 From the repository root, build a portable Linux executable and archive:
@@ -55,6 +96,8 @@ third-party resources.
 
 - `GET /api/health`
 - `GET /api/topology`
+- `GET /api/fleet/topology` (local host plus explicitly configured peers)
+- `GET /api/peer/topology` (remote read-only endpoint; bearer token required)
 - `GET /api/processes?parentPid=PID&hasNetwork=true`
 - `GET /api/processes/{pid}`
 - `GET /api/network/endpoints`

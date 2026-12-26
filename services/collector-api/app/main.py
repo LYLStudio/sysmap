@@ -1,4 +1,7 @@
 import argparse
+import hmac
+import ipaddress
+import os
 import socket
 import sys
 from pathlib import Path
@@ -24,6 +27,35 @@ app = FastAPI(
 )
 app.state.snapshot_store = SnapshotStore()
 app.include_router(router)
+
+
+@app.middleware("http")
+async def protect_remote_api(request: Request, call_next):
+    client_host = request.client.host if request.client is not None else ""
+    try:
+        remote_client = not ipaddress.ip_address(client_host).is_loopback
+    except ValueError:
+        remote_client = True
+    if remote_client and request.url.path.startswith("/api/"):
+        if request.url.path != "/api/peer/topology":
+            return JSONResponse(
+                status_code=403,
+                content=_error(
+                    ErrorCode.FORBIDDEN,
+                    "Only authenticated peer topology access is available remotely",
+                ),
+            )
+        expected_token = os.environ.get("SYSMAP_PEER_TOKEN", "")
+        supplied_token = request.headers.get("authorization", "")
+        if len(expected_token) < 32 or not hmac.compare_digest(
+            supplied_token, f"Bearer {expected_token}"
+        ):
+            return JSONResponse(
+                status_code=401,
+                content=_error(ErrorCode.UNAUTHORIZED, "A valid peer bearer token is required"),
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    return await call_next(request)
 
 
 def mount_web_ui(application: FastAPI, web_root: Path) -> None:
@@ -115,26 +147,56 @@ async def unexpected_error_handler(request: Request, exc: Exception) -> JSONResp
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the local SysMap process explorer.")
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind address (remote access requires peer token and TLS)",
+    )
     parser.add_argument("--port", type=int, default=8000, help="Loopback port (default: 8000)")
+    parser.add_argument("--ssl-certfile", help="TLS certificate PEM file for remote access")
+    parser.add_argument("--ssl-keyfile", help="TLS private key PEM file for remote access")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
+    try:
+        bind_address = ipaddress.ip_address(args.host)
+    except ValueError:
+        parser.error("--host must be an IPv4 or IPv6 address")
+    if bool(args.ssl_certfile) != bool(args.ssl_keyfile):
+        parser.error("--ssl-certfile and --ssl-keyfile must be supplied together")
+    if not bind_address.is_loopback:
+        peer_token = os.environ.get("SYSMAP_PEER_TOKEN", "")
+        if len(peer_token) < 32:
+            parser.error("remote access requires SYSMAP_PEER_TOKEN with at least 32 characters")
+        if not args.ssl_certfile:
+            parser.error("remote access requires --ssl-certfile and --ssl-keyfile")
 
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener = socket.socket(
+        socket.AF_INET6 if bind_address.version == 6 else socket.AF_INET,
+        socket.SOCK_STREAM,
+    )
     try:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            listener.bind(("127.0.0.1", args.port))
+            listener.bind((str(bind_address), args.port))
         except OSError:
             if args.port != 8000:
                 raise
-            listener.bind(("127.0.0.1", 0))
+            listener.bind((str(bind_address), 0))
         listener.listen(128)
         listener.setblocking(False)
         port = listener.getsockname()[1]
-        print(f"SysMap is available at http://127.0.0.1:{port}", flush=True)
+        scheme = "https" if args.ssl_certfile else "http"
+        display_host = f"[{args.host}]" if bind_address.version == 6 else args.host
+        print(f"SysMap is available at {scheme}://{display_host}:{port}", flush=True)
         uvicorn.Server(
-            uvicorn.Config(app, host="127.0.0.1", port=port),
+            uvicorn.Config(
+                app,
+                host=str(bind_address),
+                port=port,
+                ssl_certfile=args.ssl_certfile,
+                ssl_keyfile=args.ssl_keyfile,
+            ),
         ).run(sockets=[listener])
     finally:
         listener.close()

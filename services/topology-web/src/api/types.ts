@@ -1,5 +1,6 @@
 import type {
   HostHealth,
+  FleetTopology,
   NetworkEndpoint,
   ProcessDetails,
   ProcessRecord,
@@ -10,6 +11,7 @@ import type {
 
 export interface ApiClient {
   getHealth(): Promise<HostHealth | null>;
+  getFleetTopology(): Promise<FleetTopology>;
   getTopology(): Promise<Topology>;
   getTopologySnapshot(): Promise<TopologySnapshot>;
   listProcesses(): Promise<ProcessRecord[]>;

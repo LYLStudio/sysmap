@@ -80,6 +80,34 @@ export interface TopologySnapshot {
   edges: SnapshotEdge[];
 }
 
+export interface FleetHostTopology {
+  id: string;
+  name: string;
+  host: string;
+  status: 'online' | 'unreachable';
+  topology: Omit<TopologySnapshot, 'schemaVersion'> | null;
+  error: string | null;
+}
+
+export interface FleetNetworkLink {
+  id: string;
+  sourceHostId: string;
+  sourceHost: string;
+  sourcePid: number;
+  sourceEndpointId: string;
+  sourceAddress: string;
+  targetHostId: string;
+  targetHost: string;
+  targetPid: number;
+  targetEndpointId: string;
+  targetAddress: string;
+}
+
+export interface FleetTopology {
+  hosts: FleetHostTopology[];
+  networkLinks: FleetNetworkLink[];
+}
+
 export interface SnapshotRecord {
   id: string;
   fileName: string;

@@ -10,7 +10,6 @@ import {
   TabList,
   Toolbar,
   ToolbarButton,
-  Tooltip,
 } from '@fluentui/react-components';
 import {
   AppsRegular,
@@ -62,13 +61,12 @@ export function AppShell({ themeMode, toggleTheme }: AppShellProps): React.React
             <span className="local-tag">Local host · read only</span>
           </div>
           <div className="app-header__tools">
-            <Tooltip content={`Switch to ${themeMode === 'dark' ? 'light' : 'dark'} theme`} relationship="label">
-              <ToolbarButton
-                aria-label={`Switch to ${themeMode === 'dark' ? 'light' : 'dark'} theme`}
-                icon={themeMode === 'dark' ? <WeatherSunnyRegular /> : <WeatherMoonRegular />}
-                onClick={toggleTheme}
-              />
-            </Tooltip>
+            <ToolbarButton
+              aria-label={`Switch to ${themeMode === 'dark' ? 'light' : 'dark'} theme`}
+              aria-pressed={themeMode === 'dark'}
+              icon={themeMode === 'dark' ? <WeatherSunnyRegular /> : <WeatherMoonRegular />}
+              onClick={toggleTheme}
+            />
             <Avatar name="Local operator" size={32} color="brand" />
           </div>
         </Toolbar>

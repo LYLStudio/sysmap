@@ -6,6 +6,7 @@ import { ExplorerPage } from '../src/pages/ExplorerPage';
 
 vi.mock('../src/api', () => ({
   api: {
+    getFleetTopology: vi.fn(),
     getTopology: vi.fn(),
     listEndpoints: vi.fn(),
     getProcess: vi.fn(),
@@ -67,6 +68,17 @@ const endpoints: NetworkEndpoint[] = [
 describe('Explorer filters', () => {
   beforeEach(() => {
     vi.stubGlobal('NodeFilter', window.NodeFilter);
+    vi.mocked(api.getFleetTopology).mockResolvedValue({
+      hosts: [{
+        id: 'local',
+        name: 'local-host',
+        host: 'local-host',
+        status: 'online',
+        topology: null,
+        error: null,
+      }],
+      networkLinks: [],
+    });
     vi.mocked(api.getTopology).mockResolvedValue(topology);
     vi.mocked(api.listEndpoints).mockResolvedValue(endpoints);
     vi.mocked(api.getProcess).mockResolvedValue({
@@ -185,5 +197,52 @@ describe('Explorer filters', () => {
       expect(within(tree).getByText('127.0.0.1:8080')).toBeInTheDocument();
     });
     expect(screen.getByText('1 endpoints across 1 process groups')).toBeInTheDocument();
+  });
+
+  it('shows cross-host connections with each host identity even when PIDs match', async () => {
+    vi.mocked(api.getFleetTopology).mockResolvedValue({
+      hosts: [
+        {
+          id: 'app',
+          name: 'app-host',
+          host: 'app-01',
+          status: 'online',
+          topology: null,
+          error: null,
+        },
+        {
+          id: 'database',
+          name: 'database-host',
+          host: 'db-01',
+          status: 'online',
+          topology: null,
+          error: null,
+        },
+      ],
+      networkLinks: [{
+        id: 'app-to-database',
+        sourceHostId: 'app',
+        sourceHost: 'app-host',
+        sourcePid: 44,
+        sourceEndpointId: 'client-endpoint',
+        sourceAddress: '10.0.0.1:50000',
+        targetHostId: 'database',
+        targetHost: 'database-host',
+        targetPid: 44,
+        targetEndpointId: 'server-endpoint',
+        targetAddress: '10.0.0.2:5432',
+      }],
+    });
+
+    render(<ExplorerPage />);
+
+    const connections = await screen.findByRole('list', {
+      name: 'Verified client to server process connections',
+    });
+    expect(within(connections).getByText('app-host')).toBeInTheDocument();
+    expect(within(connections).getByText('database-host')).toBeInTheDocument();
+    expect(within(connections).getAllByText('PID 44')).toHaveLength(2);
+    expect(within(connections).getByText('10.0.0.1:50000')).toBeInTheDocument();
+    expect(within(connections).getByText('10.0.0.2:5432')).toBeInTheDocument();
   });
 });

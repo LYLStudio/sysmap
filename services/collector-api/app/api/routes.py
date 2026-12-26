@@ -1,9 +1,14 @@
+import hmac
+import os
+
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi import Path as ApiPath
 from fastapi.responses import JSONResponse
 
+from app.collector.fleet import FleetConfigurationError, collect_fleet
 from app.collector.linux import collect_endpoints, collect_processes, host_name, host_proc_root
 from app.collector.topology import build_topology, process_relationships
+from app.model.fleet import FleetTopologyResponse
 from app.model.topology import (
     EndpointListResponse,
     HealthResponse,
@@ -56,6 +61,35 @@ def get_health() -> HealthResponse | JSONResponse:
 
 @router.get("/topology", response_model=TopologySnapshot)
 def get_topology() -> TopologySnapshot:
+    return build_topology()
+
+
+@router.get("/fleet/topology", response_model=FleetTopologyResponse)
+def get_fleet_topology() -> FleetTopologyResponse:
+    try:
+        return collect_fleet()
+    except FleetConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+
+
+@router.get("/peer/topology", response_model=TopologySnapshot)
+def get_peer_topology(request: Request) -> TopologySnapshot:
+    expected_token = os.environ.get("SYSMAP_PEER_TOKEN")
+    if not expected_token or len(expected_token) < 32:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Peer access is not enabled on this collector",
+        )
+    supplied_token = request.headers.get("authorization", "")
+    if not hmac.compare_digest(supplied_token, f"Bearer {expected_token}"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="A valid peer bearer token is required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return build_topology()
 
 
