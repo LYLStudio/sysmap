@@ -26,6 +26,7 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 app.state.snapshot_store = SnapshotStore()
+app.state.allow_insecure_remote = False
 app.include_router(router)
 
 
@@ -47,13 +48,18 @@ async def protect_remote_api(request: Request, call_next):
             )
         expected_token = os.environ.get("SYSMAP_PEER_TOKEN", "")
         supplied_token = request.headers.get("authorization", "")
-        if len(expected_token) < 32 or not hmac.compare_digest(
+        if expected_token and not hmac.compare_digest(
             supplied_token, f"Bearer {expected_token}"
         ):
             return JSONResponse(
                 status_code=401,
                 content=_error(ErrorCode.UNAUTHORIZED, "A valid peer bearer token is required"),
                 headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not expected_token and not request.app.state.allow_insecure_remote:
+            return JSONResponse(
+                status_code=503,
+                content=_error(ErrorCode.INTERNAL_ERROR, "Unauthenticated peer access is disabled"),
             )
     return await call_next(request)
 
@@ -155,6 +161,11 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8000, help="Loopback port (default: 8000)")
     parser.add_argument("--ssl-certfile", help="TLS certificate PEM file for remote access")
     parser.add_argument("--ssl-keyfile", help="TLS private key PEM file for remote access")
+    parser.add_argument(
+        "--allow-insecure-remote",
+        action="store_true",
+        help="Acknowledge remote exposure when TLS or bearer authentication is disabled",
+    )
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
@@ -166,10 +177,15 @@ def main() -> None:
         parser.error("--ssl-certfile and --ssl-keyfile must be supplied together")
     if not bind_address.is_loopback:
         peer_token = os.environ.get("SYSMAP_PEER_TOKEN", "")
-        if len(peer_token) < 32:
-            parser.error("remote access requires SYSMAP_PEER_TOKEN with at least 32 characters")
-        if not args.ssl_certfile:
-            parser.error("remote access requires --ssl-certfile and --ssl-keyfile")
+        if peer_token and len(peer_token) < 32:
+            parser.error("SYSMAP_PEER_TOKEN must contain at least 32 characters")
+        if (not peer_token or not args.ssl_certfile) and not args.allow_insecure_remote:
+            parser.error(
+                "remote access without both TLS and bearer auth requires "
+                "--allow-insecure-remote"
+            )
+
+    app.state.allow_insecure_remote = args.allow_insecure_remote
 
     listener = socket.socket(
         socket.AF_INET6 if bind_address.version == 6 else socket.AF_INET,
@@ -180,7 +196,7 @@ def main() -> None:
         try:
             listener.bind((str(bind_address), args.port))
         except OSError:
-            if args.port != 8000:
+            if args.port != 8000 or not bind_address.is_loopback:
                 raise
             listener.bind((str(bind_address), 0))
         listener.listen(128)

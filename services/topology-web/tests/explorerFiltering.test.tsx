@@ -7,6 +7,12 @@ import { ExplorerPage } from '../src/pages/ExplorerPage';
 vi.mock('../src/api', () => ({
   api: {
     getFleetTopology: vi.fn(),
+    listRemoteDeployments: vi.fn(),
+    saveRemoteDeployment: vi.fn(),
+    deployRemoteHost: vi.fn(),
+    getRemoteDeploymentStatus: vi.fn(),
+    startRemoteDeployment: vi.fn(),
+    stopRemoteDeployment: vi.fn(),
     getTopology: vi.fn(),
     listEndpoints: vi.fn(),
     getProcess: vi.fn(),

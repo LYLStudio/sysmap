@@ -40,7 +40,8 @@ Multi-host collection is opt-in. On each remote host, run the collector with a
 long random bearer token, a trusted TLS certificate, and an explicit network
 bind address. It continues to bind to loopback by default; non-loopback binds
 are rejected unless both TLS files and a token of at least 32 characters are
-provided. Remote API access is limited to the authenticated, read-only
+provided, unless `--allow-insecure-remote` explicitly acknowledges reduced
+protection. Remote API access is limited to the read-only
 `/api/peer/topology` endpoint.
 
 ```sh
@@ -75,6 +76,45 @@ both hosts expose reciprocal live TCP socket tuples and the server-side process
 has a matching listener; PIDs are always scoped to a host. No discovery scan,
 cloud service, or package installation is used.
 
+## UI-managed SSH deployment
+
+The control host can configure and manage remote collectors from the
+**Remote deployment** page at `http://127.0.0.1:8000/deployments`. Keep the
+control API bound to loopback: deployment management endpoints intentionally
+remain unavailable to non-loopback clients because they can execute SSH
+commands on the control host. Use the browser on the control host (or a
+trusted local desktop session); remote users are not given access to these
+management operations.
+
+Before deploying, the ordinary user running SysMap on the control host needs
+OpenSSH `ssh` and `scp`, key-based SSH access to each target, and a verified
+target host key in that user's `known_hosts`. SSH runs in BatchMode with strict
+host-key checking; the UI does not store SSH passwords. The target must be
+Linux, match the bundle architecture, and have `tar`, `readlink`, `nohup`, and
+`/proc`. Choose a writable absolute install directory owned by the SSH user.
+
+Add a host profile in the UI and configure its SSH address/user, service bind
+address, service URL host/port, install directory, and API protections. For
+TLS, certificate and key paths must already exist and be readable by the
+remote user; an optional CA bundle path is read on the control host. Bearer
+tokens are generated on the control host and kept in its protected
+`hosts.json`; the token is not returned to the UI. Turning off TLS or Bearer
+authentication requires explicit acknowledgment and passes
+`--allow-insecure-remote` to the collector. Bearer over HTTP sends topology
+credentials in cleartext, so prefer TLS plus Bearer authentication on a trusted
+network.
+
+Select the portable `.tar.gz` built for the target architecture, then use
+**Deploy bundle**, **Start**, **Stop**, and **Check status** on the host card.
+Uploads are limited to 128 MB; archives are checked before transfer. Deployment
+refuses to replace a running collector, so stop it before deploying an update.
+The release is unpacked under the configured directory and activated through a
+`current` symlink. Starting and stopping affect only the collector process
+recorded for that profile. The target needs no Python, Node.js, Docker,
+internet access, or package installation. This workflow uses the SSH identity
+and network permissions of the unprivileged control-host user; it does not
+elevate privileges on either machine.
+
 ## Offline portable deployment
 
 From the repository root, build a portable Linux executable and archive:
@@ -97,7 +137,17 @@ third-party resources.
 - `GET /api/health`
 - `GET /api/topology`
 - `GET /api/fleet/topology` (local host plus explicitly configured peers)
-- `GET /api/peer/topology` (remote read-only endpoint; bearer token required)
+- `GET /api/peer/topology` (remote read-only endpoint; bearer token required unless the remote collector was explicitly configured to allow insecure access)
+- `GET /api/deployments`
+- `PUT /api/deployments/{hostId}`
+- `POST /api/deployments/{hostId}/deploy` (raw `.tar.gz` body, maximum 128 MB)
+- `GET /api/deployments/{hostId}/status`
+- `POST /api/deployments/{hostId}/start`
+- `POST /api/deployments/{hostId}/stop`
+
+Deployment changes require the `X-SysMap-Deployment-Action: 1` header. This
+forces browser cross-origin requests to preflight and prevents a third-party
+web page from triggering SSH actions through an operator's browser.
 - `GET /api/processes?parentPid=PID&hasNetwork=true`
 - `GET /api/processes/{pid}`
 - `GET /api/network/endpoints`

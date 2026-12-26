@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../src/api';
-import type { SnapshotNode, TopologySnapshot } from '../src/types/topology';
+import type {
+  RemoteDeploymentResult,
+  RemoteDeploymentSettings,
+  SnapshotNode,
+  TopologySnapshot,
+} from '../src/types/topology';
 
 const processNode: SnapshotNode = {
   id: 'process:12',
@@ -179,6 +184,74 @@ describe('live topology API', () => {
       sourcePid: 12,
       targetHostId: 'database',
       targetPid: 12,
+    });
+  });
+
+  it('saves deployment profiles and calls remote lifecycle endpoints without exposing secrets', async () => {
+    const settings: RemoteDeploymentSettings = {
+      id: 'edge-01',
+      name: 'Edge host',
+      sshHost: 'edge.example',
+      sshPort: 22,
+      sshUser: 'operator',
+      bindHost: '0.0.0.0',
+      serviceHost: 'edge.example',
+      servicePort: 8443,
+      installDir: '/home/operator/sysmap',
+      tlsEnabled: true,
+      tlsCertPath: '/home/operator/cert.pem',
+      tlsKeyPath: '/home/operator/key.pem',
+      caFile: null,
+      bearerEnabled: true,
+      allowInsecureRemote: false,
+    };
+    const result: RemoteDeploymentResult = {
+      hostId: settings.id,
+      operation: 'deploy',
+      state: 'deployed',
+      message: 'Deployed.',
+    };
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonResponse(settings))
+      .mockResolvedValueOnce(jsonResponse(result))
+      .mockResolvedValueOnce(jsonResponse({ ...result, operation: 'status', state: 'running' }))
+      .mockResolvedValueOnce(jsonResponse({ ...result, operation: 'start', state: 'running' }))
+      .mockResolvedValueOnce(jsonResponse({ ...result, operation: 'stop', state: 'stopped' }));
+
+    await api.saveRemoteDeployment(settings);
+    const archive = new File(['portable'], 'sysmap.tar.gz', { type: 'application/gzip' });
+    await api.deployRemoteHost(settings.id, archive);
+    await api.getRemoteDeploymentStatus(settings.id);
+    await api.startRemoteDeployment(settings.id);
+    await api.stopRemoteDeployment(settings.id);
+
+    const calls = vi.mocked(fetch).mock.calls;
+    expect(calls.map(([url]) => url)).toEqual([
+      '/api/deployments/edge-01',
+      '/api/deployments/edge-01/deploy',
+      '/api/deployments/edge-01/status',
+      '/api/deployments/edge-01/start',
+      '/api/deployments/edge-01/stop',
+    ]);
+    expect(calls[0][1]).toMatchObject({
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-SysMap-Deployment-Action': '1',
+      },
+      body: JSON.stringify(settings),
+    });
+    expect(calls[1][1]).toMatchObject({
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/gzip',
+        'X-SysMap-Deployment-Action': '1',
+      },
+      body: archive,
+    });
+    expect(calls[3][1]).toMatchObject({
+      method: 'POST',
+      headers: { 'X-SysMap-Deployment-Action': '1' },
     });
   });
 

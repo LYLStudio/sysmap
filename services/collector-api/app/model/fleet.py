@@ -1,9 +1,9 @@
-import ipaddress
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 
+from app.model.deployment import RemoteDeploymentSettings
 from app.model.topology import StrictModel, TopologySnapshot
 
 
@@ -11,7 +11,10 @@ class FleetPeerConfig(StrictModel):
     id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9_.-]+$")
     name: str = Field(min_length=1)
     url: str = Field(min_length=1)
-    token: SecretStr
+    token: SecretStr | None = None
+    tls_enabled: bool = True
+    ca_file: str | None = None
+    allow_insecure_remote: bool = False
 
     @field_validator("id")
     @classmethod
@@ -20,10 +23,16 @@ class FleetPeerConfig(StrictModel):
             raise ValueError("'local' is reserved for this collector")
         return value
 
-    @field_validator("url")
+    @field_validator("token")
     @classmethod
-    def validate_url(cls, value: str) -> str:
-        parsed = urlsplit(value)
+    def validate_token(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and len(value.get_secret_value()) < 32:
+            raise ValueError("token must contain at least 32 characters")
+        return value
+
+    @model_validator(mode="after")
+    def validate_transport(self) -> "FleetPeerConfig":
+        parsed = urlsplit(self.url)
         if (
             parsed.scheme not in ("http", "https")
             or not parsed.hostname
@@ -37,25 +46,20 @@ class FleetPeerConfig(StrictModel):
             parsed.port
         except ValueError as exc:
             raise ValueError("url must contain a valid port") from exc
-        if parsed.scheme == "http":
-            try:
-                loopback = ipaddress.ip_address(parsed.hostname).is_loopback
-            except ValueError:
-                loopback = parsed.hostname.lower() == "localhost"
-            if not loopback:
-                raise ValueError("remote peer URLs must use HTTPS")
-        return value.rstrip("/")
-
-    @field_validator("token")
-    @classmethod
-    def validate_token(cls, value: SecretStr) -> SecretStr:
-        if len(value.get_secret_value()) < 32:
-            raise ValueError("token must contain at least 32 characters")
-        return value
+        if (parsed.scheme == "https") != self.tls_enabled:
+            raise ValueError("url scheme must match tlsEnabled")
+        if self.ca_file and not self.tls_enabled:
+            raise ValueError("caFile is only valid when TLS is enabled")
+        if (not self.tls_enabled or self.token is None) and not self.allow_insecure_remote:
+            raise ValueError(
+                "allowInsecureRemote must be acknowledged when TLS or bearer auth is disabled"
+            )
+        return self
 
 
 class FleetConfig(StrictModel):
     hosts: list[FleetPeerConfig] = Field(default_factory=list)
+    deployments: list[RemoteDeploymentSettings] = Field(default_factory=list)
 
     @field_validator("hosts")
     @classmethod
@@ -64,6 +68,16 @@ class FleetConfig(StrictModel):
         if len(host_ids) != len(set(host_ids)):
             raise ValueError("host IDs must be unique")
         return hosts
+
+    @field_validator("deployments")
+    @classmethod
+    def validate_unique_deployments(
+        cls, deployments: list[RemoteDeploymentSettings]
+    ) -> list[RemoteDeploymentSettings]:
+        deployment_ids = [deployment.id for deployment in deployments]
+        if len(deployment_ids) != len(set(deployment_ids)):
+            raise ValueError("deployment IDs must be unique")
+        return deployments
 
 
 class FleetHostSnapshot(StrictModel):

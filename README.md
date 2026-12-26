@@ -53,6 +53,15 @@ for the certificate, token, and configuration details. PIDs are host-scoped,
 and cross-host connections are shown only when the TCP endpoints and listening
 server process can be verified on both machines.
 
+The **Remote deployment** page can also configure SSH access and deploy,
+start, stop, or check remote collectors. For security, keep the control API
+bound to loopback and open the UI on the control host; management endpoints
+are not exposed to remote clients. The control-host user needs OpenSSH and
+key-based access with a pre-approved host key. Remote targets need no
+dependency installation or internet access. See
+[UI-managed SSH deployment](services/collector-api/README.md#ui-managed-ssh-deployment)
+for prerequisites, TLS/Bearer settings, and deployment details.
+
 ## Run tests
 
 ```bash

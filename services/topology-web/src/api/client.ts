@@ -12,6 +12,8 @@ import type {
   SnapshotNode,
   SnapshotProcess,
   SnapshotRecord,
+  RemoteDeploymentResult,
+  RemoteDeploymentSettings,
   Topology,
   TopologySnapshot,
 } from '../types/topology';
@@ -237,6 +239,67 @@ function parseFleetTopology(value: unknown): FleetTopology {
   };
 }
 
+function parseRemoteDeployment(value: unknown): RemoteDeploymentSettings {
+  if (
+    !isObject(value)
+    || typeof value.id !== 'string'
+    || typeof value.name !== 'string'
+    || typeof value.sshHost !== 'string'
+    || typeof value.sshPort !== 'number'
+    || typeof value.sshUser !== 'string'
+    || typeof value.bindHost !== 'string'
+    || typeof value.serviceHost !== 'string'
+    || typeof value.servicePort !== 'number'
+    || typeof value.installDir !== 'string'
+    || typeof value.tlsEnabled !== 'boolean'
+    || !isNullableString(value.tlsCertPath)
+    || !isNullableString(value.tlsKeyPath)
+    || !isNullableString(value.caFile)
+    || typeof value.bearerEnabled !== 'boolean'
+    || typeof value.allowInsecureRemote !== 'boolean'
+  ) {
+    throw new Error('The collector returned invalid remote deployment settings.');
+  }
+  return {
+    id: value.id,
+    name: value.name,
+    sshHost: value.sshHost,
+    sshPort: value.sshPort,
+    sshUser: value.sshUser,
+    bindHost: value.bindHost,
+    serviceHost: value.serviceHost,
+    servicePort: value.servicePort,
+    installDir: value.installDir,
+    tlsEnabled: value.tlsEnabled,
+    tlsCertPath: value.tlsCertPath,
+    tlsKeyPath: value.tlsKeyPath,
+    caFile: value.caFile,
+    bearerEnabled: value.bearerEnabled,
+    allowInsecureRemote: value.allowInsecureRemote,
+  };
+}
+
+function parseRemoteDeploymentResult(value: unknown): RemoteDeploymentResult {
+  if (
+    !isObject(value)
+    || typeof value.hostId !== 'string'
+    || (value.operation !== 'deploy'
+      && value.operation !== 'start'
+      && value.operation !== 'stop'
+      && value.operation !== 'status')
+    || (value.state !== 'deployed' && value.state !== 'running' && value.state !== 'stopped')
+    || typeof value.message !== 'string'
+  ) {
+    throw new Error('The collector returned an invalid remote deployment result.');
+  }
+  return {
+    hostId: value.hostId,
+    operation: value.operation,
+    state: value.state,
+    message: value.message,
+  };
+}
+
 function toProcessRecord(process: SnapshotProcess): ProcessRecord {
   const state = process.state?.toUpperCase();
   const normalizedState = state === 'R'
@@ -386,6 +449,59 @@ export const liveClient: ApiClient = {
   },
   async getFleetTopology() {
     return parseFleetTopology(await request('/fleet/topology'));
+  },
+  async listRemoteDeployments() {
+    const value = await request('/deployments');
+    if (!isObject(value) || !Array.isArray(value.deployments)) {
+      throw new Error('The collector returned an invalid remote deployment list.');
+    }
+    return value.deployments.map(parseRemoteDeployment);
+  },
+  async saveRemoteDeployment(settings) {
+    return parseRemoteDeployment(await request(`/deployments/${encodeURIComponent(settings.id)}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-SysMap-Deployment-Action': '1',
+      },
+      body: JSON.stringify(settings),
+    }));
+  },
+  async deployRemoteHost(hostId, archive) {
+    return parseRemoteDeploymentResult(await request(
+      `/deployments/${encodeURIComponent(hostId)}/deploy`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/gzip',
+          'X-SysMap-Deployment-Action': '1',
+        },
+        body: archive,
+      },
+    ));
+  },
+  async getRemoteDeploymentStatus(hostId) {
+    return parseRemoteDeploymentResult(await request(
+      `/deployments/${encodeURIComponent(hostId)}/status`,
+    ));
+  },
+  async startRemoteDeployment(hostId) {
+    return parseRemoteDeploymentResult(await request(
+      `/deployments/${encodeURIComponent(hostId)}/start`,
+      {
+        method: 'POST',
+        headers: { 'X-SysMap-Deployment-Action': '1' },
+      },
+    ));
+  },
+  async stopRemoteDeployment(hostId) {
+    return parseRemoteDeploymentResult(await request(
+      `/deployments/${encodeURIComponent(hostId)}/stop`,
+      {
+        method: 'POST',
+        headers: { 'X-SysMap-Deployment-Action': '1' },
+      },
+    ));
   },
   async getTopology() {
     return toTopology(parseTopology(await request('/topology')));

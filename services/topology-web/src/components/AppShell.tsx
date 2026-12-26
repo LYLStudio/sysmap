@@ -16,6 +16,7 @@ import {
   DataUsageRegular,
   DocumentRegular,
   HomeRegular,
+  ServerRegular,
   WeatherMoonRegular,
   WeatherSunnyRegular,
 } from '@fluentui/react-icons';
@@ -28,6 +29,7 @@ const routes = [
   { path: '/', label: 'Overview', icon: <HomeRegular /> },
   { path: '/explorer', label: 'Process Explorer', icon: <DataUsageRegular /> },
   { path: '/snapshots', label: 'Snapshots', icon: <DocumentRegular /> },
+  { path: '/deployments', label: 'Remote deployment', icon: <ServerRegular /> },
 ];
 
 interface AppShellProps {

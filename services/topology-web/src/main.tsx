@@ -11,6 +11,7 @@ import './styles.css';
 const OverviewPage = lazy(() => import('./pages/OverviewPage').then((module) => ({ default: module.OverviewPage })));
 const ExplorerPage = lazy(() => import('./pages/ExplorerPage').then((module) => ({ default: module.ExplorerPage })));
 const SnapshotsPage = lazy(() => import('./pages/SnapshotsPage').then((module) => ({ default: module.SnapshotsPage })));
+const DeploymentsPage = lazy(() => import('./pages/DeploymentsPage').then((module) => ({ default: module.DeploymentsPage })));
 
 function RouteLoading(): React.ReactNode {
   return (
@@ -33,6 +34,7 @@ function SysMapApp(): React.ReactNode {
             <Route index element={<Suspense fallback={<RouteLoading />}><OverviewPage /></Suspense>} />
             <Route path="explorer" element={<Suspense fallback={<RouteLoading />}><ExplorerPage /></Suspense>} />
             <Route path="snapshots" element={<Suspense fallback={<RouteLoading />}><SnapshotsPage /></Suspense>} />
+            <Route path="deployments" element={<Suspense fallback={<RouteLoading />}><DeploymentsPage /></Suspense>} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
         </Routes>

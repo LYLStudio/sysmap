@@ -58,8 +58,16 @@ def _host(host_id: str, snapshot: TopologySnapshot) -> FleetHostSnapshot:
 
 
 def test_peer_config_requires_secure_remote_url_and_strong_token() -> None:
-    with pytest.raises(ValidationError, match="HTTPS"):
+    with pytest.raises(ValidationError, match="scheme must match"):
         _peer("edge", "http://192.0.2.10:8000")
+    with pytest.raises(ValidationError, match="allowInsecureRemote"):
+        FleetPeerConfig(
+            id="edge",
+            name="edge",
+            url="http://192.0.2.10:8000",
+            token=None,
+            tls_enabled=False,
+        )
     with pytest.raises(ValidationError, match="32 characters"):
         FleetPeerConfig(
             id="edge",

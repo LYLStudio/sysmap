@@ -1,8 +1,13 @@
+import json
 import os
+import ssl
+import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from pydantic import ValidationError
 
@@ -27,6 +32,7 @@ class _NoPeerRedirects(HTTPRedirectHandler):
 
 
 _peer_opener = build_opener(_NoPeerRedirects)
+_config_lock = threading.RLock()
 
 
 class FleetConfigurationError(ValueError):
@@ -40,12 +46,12 @@ def _config_path() -> tuple[Path, bool]:
     return Path.home() / ".config" / "sysmap" / "hosts.json", False
 
 
-def _read_peers() -> list[FleetPeerConfig]:
+def load_fleet_config(*, allow_missing: bool = False) -> FleetConfig:
     path, explicit = _config_path()
     if not path.exists():
-        if explicit:
+        if explicit and not allow_missing:
             raise FleetConfigurationError(f"Configured hosts file does not exist: {path}")
-        return []
+        return FleetConfig()
     try:
         config = FleetConfig.model_validate_json(path.read_bytes())
     except ValidationError as exc:
@@ -58,7 +64,64 @@ def _read_peers() -> list[FleetPeerConfig]:
         ) from exc
     if len(config.hosts) > MAX_PEERS:
         raise FleetConfigurationError(f"At most {MAX_PEERS} remote hosts can be configured")
-    return config.hosts
+    return config
+
+
+def save_fleet_config(config: FleetConfig) -> None:
+    path, _ = _config_path()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    payload = {
+        "hosts": [
+            {
+                "id": peer.id,
+                "name": peer.name,
+                "url": peer.url,
+                "token": peer.token.get_secret_value() if peer.token else None,
+                "tlsEnabled": peer.tls_enabled,
+                "caFile": peer.ca_file,
+                "allowInsecureRemote": peer.allow_insecure_remote,
+            }
+            for peer in config.hosts
+        ],
+        "deployments": [
+            deployment.model_dump(mode="json", by_alias=True)
+            for deployment in config.deployments
+        ],
+    }
+    temporary_path: Path | None = None
+    with _config_lock:
+        try:
+            with NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=".hosts-",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary_file:
+                temporary_path = Path(temporary_file.name)
+                temporary_file.write(json.dumps(payload, indent=2))
+                temporary_file.write("\n")
+            os.chmod(temporary_path, 0o600)
+            os.replace(temporary_path, path)
+        except OSError as exc:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
+            raise FleetConfigurationError(
+                f"Could not save fleet configuration at {path}: {exc}"
+            ) from exc
+
+
+def update_fleet_config(update: Callable[[FleetConfig], FleetConfig]) -> FleetConfig:
+    with _config_lock:
+        config = update(load_fleet_config(allow_missing=True))
+        save_fleet_config(config)
+        return config
+
+
+def _read_peers() -> list[FleetPeerConfig]:
+    with _config_lock:
+        return load_fleet_config().hosts
 
 
 def _endpoint_address(endpoint: NetworkEndpoint) -> str:
@@ -71,15 +134,19 @@ def _endpoint_address(endpoint: NetworkEndpoint) -> str:
 
 
 def _remote_topology(peer: FleetPeerConfig) -> FleetHostSnapshot:
+    headers = {"Accept": "application/json"}
+    if peer.token is not None:
+        headers["Authorization"] = f"Bearer {peer.token.get_secret_value()}"
     request = Request(
         f"{peer.url}/api/peer/topology",
-        headers={
-            "Accept": "application/json",
-            "Authorization": f"Bearer {peer.token.get_secret_value()}",
-        },
+        headers=headers,
     )
     try:
-        with _peer_opener.open(request, timeout=PEER_TIMEOUT_SECONDS) as response:
+        opener = _peer_opener
+        if peer.ca_file:
+            context = ssl.create_default_context(cafile=peer.ca_file)
+            opener = build_opener(_NoPeerRedirects, HTTPSHandler(context=context))
+        with opener.open(request, timeout=PEER_TIMEOUT_SECONDS) as response:
             payload = response.read(MAX_TOPOLOGY_BYTES + 1)
         if len(payload) > MAX_TOPOLOGY_BYTES:
             return FleetHostSnapshot(

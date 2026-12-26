@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.api import routes as api_routes
 from app.main import app, mount_web_ui
+from app.model.deployment import RemoteDeploymentResult
 from app.model.fleet import FleetHostSnapshot, FleetTopologyResponse
 from app.model.topology import (
     NetworkEndpoint,
@@ -211,6 +212,123 @@ def test_peer_topology_requires_token_and_remote_api_is_restricted(monkeypatch) 
     assert blocked.status_code == 403
     assert authorized.status_code == 200
     assert authorized.json()["host"] == "fixture-host"
+
+
+def test_peer_topology_can_be_explicitly_started_without_bearer_token(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    monkeypatch.delenv("SYSMAP_PEER_TOKEN", raising=False)
+    monkeypatch.setattr(app.state, "allow_insecure_remote", True)
+    monkeypatch.setattr(api_routes, "build_topology", _live_snapshot)
+    remote_client = TestClient(app, client=("192.0.2.2", 12345))
+
+    response = remote_client.get("/api/peer/topology")
+
+    assert response.status_code == 200
+    assert remote_client.get("/api/topology").status_code == 403
+
+
+def test_remote_deployment_settings_and_lifecycle_routes(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("SYSMAP_HOSTS_FILE", str(tmp_path / "hosts.json"))
+    payload = {
+        "id": "edge-1",
+        "name": "Edge host",
+        "sshHost": "edge.example",
+        "sshPort": 22,
+        "sshUser": "operator",
+        "bindHost": "0.0.0.0",
+        "serviceHost": "edge.example",
+        "servicePort": 8443,
+        "installDir": "/home/operator/sysmap",
+        "tlsEnabled": True,
+        "tlsCertPath": "/home/operator/certs/collector.crt",
+        "tlsKeyPath": "/home/operator/certs/collector.key",
+        "caFile": None,
+        "bearerEnabled": True,
+        "allowInsecureRemote": False,
+    }
+    rejected_write = client.put("/api/deployments/edge-1", json=payload)
+    saved = client.put(
+        "/api/deployments/edge-1",
+        json=payload,
+        headers={"X-SysMap-Deployment-Action": "1"},
+    )
+    listed = client.get("/api/deployments")
+    remote_client = TestClient(app, client=("192.0.2.3", 12345))
+
+    assert rejected_write.status_code == 403
+    assert saved.status_code == 200
+    assert saved.json()["tlsEnabled"] is True
+    assert listed.json()["deployments"][0]["id"] == "edge-1"
+    assert "token" not in saved.json()
+    assert remote_client.get("/api/deployments").status_code == 403
+
+    uploaded: dict[str, object] = {}
+
+    def deploy(settings, peer, archive_path):
+        uploaded["bytes"] = archive_path.read_bytes()
+        return RemoteDeploymentResult(
+            host_id=settings.id,
+            operation="deploy",
+            state="deployed",
+            message="Uploaded and extracted.",
+        )
+
+    monkeypatch.setattr(api_routes.deployment_manager, "deploy_archive", deploy)
+    monkeypatch.setattr(
+        api_routes.deployment_manager,
+        "deployment_status",
+        lambda settings, peer: RemoteDeploymentResult(
+            host_id=settings.id,
+            operation="status",
+            state="running",
+            message="Collector is running.",
+        ),
+    )
+    monkeypatch.setattr(
+        api_routes.deployment_manager,
+        "start_deployment",
+        lambda settings, peer: RemoteDeploymentResult(
+            host_id=settings.id,
+            operation="start",
+            state="running",
+            message="Collector started.",
+        ),
+    )
+    monkeypatch.setattr(
+        api_routes.deployment_manager,
+        "stop_deployment",
+        lambda settings, peer: RemoteDeploymentResult(
+            host_id=settings.id,
+            operation="stop",
+            state="stopped",
+            message="Collector stopped.",
+        ),
+    )
+
+    deployed = client.post(
+        "/api/deployments/edge-1/deploy",
+        content=b"portable-archive",
+        headers={
+            "Content-Type": "application/gzip",
+            "X-SysMap-Deployment-Action": "1",
+        },
+    )
+    status_response = client.get("/api/deployments/edge-1/status")
+    started = client.post(
+        "/api/deployments/edge-1/start",
+        headers={"X-SysMap-Deployment-Action": "1"},
+    )
+    stopped = client.post(
+        "/api/deployments/edge-1/stop",
+        headers={"X-SysMap-Deployment-Action": "1"},
+    )
+
+    assert uploaded["bytes"] == b"portable-archive"
+    assert deployed.json()["state"] == "deployed"
+    assert status_response.json()["state"] == "running"
+    assert started.json()["operation"] == "start"
+    assert stopped.json()["state"] == "stopped"
 
 
 def test_process_not_found_uses_standard_error_shape() -> None:
