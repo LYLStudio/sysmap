@@ -50,7 +50,8 @@ function downloadJson(fileName: string, value: unknown): void {
 
 export function ExplorerPage(): React.ReactNode {
   const [selectedPid, setSelectedPid] = useState(1);
-  const [search, setSearch] = useState('');
+  const [processSearch, setProcessSearch] = useState('');
+  const [networkSearch, setNetworkSearch] = useState('');
   const [dataView, setDataView] = useState<DataView>('processes');
   const [exportError, setExportError] = useState<string>();
   const loadExplorer = useCallback(
@@ -67,14 +68,71 @@ export function ExplorerPage(): React.ReactNode {
   const selectedProcess = detailsRequest.data?.process;
 
   const filteredProcesses = useMemo(() => {
-    const query = search.trim().toLowerCase();
+    const query = processSearch.trim().toLowerCase();
     return (data?.topology.nodes ?? []).filter((process) => (
       !query
       || process.name.toLowerCase().includes(query)
       || String(process.pid).includes(query)
       || process.command.toLowerCase().includes(query)
     ));
-  }, [data, search]);
+  }, [data, processSearch]);
+  const filteredEndpoints = useMemo(() => {
+    const query = networkSearch.trim().toLowerCase();
+    return (data?.endpoints ?? []).filter((endpoint) => (
+      !query
+      || endpoint.localAddress.toLowerCase().includes(query)
+      || endpoint.remoteAddress?.toLowerCase().includes(query)
+      || endpoint.protocol.toLowerCase().includes(query)
+      || endpoint.state.toLowerCase().includes(query)
+    ));
+  }, [data, networkSearch]);
+  const graphProcesses = useMemo(() => {
+    if (!data) return [];
+    if (dataView === 'details') return data.topology.nodes;
+    const focusPids = new Set(
+      dataView === 'processes'
+        ? filteredProcesses.map((process) => process.pid)
+        : filteredEndpoints.flatMap((endpoint) => endpoint.pid === null ? [] : [endpoint.pid]),
+    );
+    const visiblePids = new Set(focusPids);
+    for (const edge of data.topology.edges) {
+      if (edge.kind === 'network' && (focusPids.has(edge.sourcePid) || focusPids.has(edge.targetPid))) {
+        visiblePids.add(edge.sourcePid);
+        visiblePids.add(edge.targetPid);
+      }
+    }
+    return data.topology.nodes.filter((process) => visiblePids.has(process.pid));
+  }, [data, dataView, filteredEndpoints, filteredProcesses]);
+  const graphProcessIds = useMemo(
+    () => new Set(graphProcesses.map((process) => process.pid)),
+    [graphProcesses],
+  );
+  const graphEdges = useMemo(
+    () => (data?.topology.edges ?? []).filter(
+      (edge) => graphProcessIds.has(edge.sourcePid) && graphProcessIds.has(edge.targetPid),
+    ),
+    [data, graphProcessIds],
+  );
+  const graphEndpoints = useMemo(() => {
+    return (data?.endpoints ?? []).filter(
+      (endpoint) => endpoint.pid !== null && graphProcessIds.has(endpoint.pid),
+    );
+  }, [data, graphProcessIds]);
+  const graphCenterPid = useMemo(() => {
+    if (!data) return selectedPid;
+    if (dataView === 'processes' && filteredProcesses.length > 0) {
+      return (
+        filteredProcesses.find((process) => process.pid === selectedPid)
+        ?? filteredProcesses.find((process) => String(process.pid) === processSearch.trim())
+        ?? filteredProcesses[0]
+      ).pid;
+    }
+    if (dataView === 'network') {
+      const endpointPid = filteredEndpoints.find((endpoint) => endpoint.pid !== null)?.pid;
+      if (endpointPid !== undefined && endpointPid !== null) return endpointPid;
+    }
+    return selectedPid;
+  }, [data, dataView, filteredEndpoints, filteredProcesses, processSearch, selectedPid]);
 
   async function exportCurrentTopology(): Promise<void> {
     if (!data) return;
@@ -125,16 +183,17 @@ export function ExplorerPage(): React.ReactNode {
                   action={<span className="view-badge"><DataUsageRegular /> Interactive 3D</span>}
                 />
                 <TopologyGraph
-                  processes={data.topology.nodes}
-                  edges={data.topology.edges}
-                  endpoints={data.endpoints}
+                  processes={graphProcesses}
+                  edges={graphEdges}
+                  endpoints={graphEndpoints}
                   selectedPid={selectedPid}
+                  centerPid={graphCenterPid}
                   onSelect={setSelectedPid}
                 />
                 <div className="graph-legend">
                   <span><i className="legend-process" />Process</span>
                   <span><i className="legend-edge" />Parent relationship</span>
-                  <span><i className="legend-network" />Network relationship</span>
+                  <span><i className="legend-network" />Client → server connection</span>
                 </div>
               </Card>
 
@@ -191,13 +250,24 @@ export function ExplorerPage(): React.ReactNode {
                   <Tab value="network" icon={<DataUsageRegular />}>Network</Tab>
                   <Tab value="details" icon={<DataUsageRegular />}>Details</Tab>
                 </TabList>
-                <Input
-                  aria-label="Search processes"
-                  contentBefore={<SearchRegular />}
-                  placeholder="Search process or PID"
-                  value={search}
-                  onChange={(_, value) => setSearch(value.value)}
-                />
+                {dataView === 'processes' && (
+                  <Input
+                    aria-label="Search processes"
+                    contentBefore={<SearchRegular />}
+                    placeholder="Search process or PID"
+                    value={processSearch}
+                    onChange={(_, value) => setProcessSearch(value.value)}
+                  />
+                )}
+                {dataView === 'network' && (
+                  <Input
+                    aria-label="Search network endpoints"
+                    contentBefore={<SearchRegular />}
+                    placeholder="Filter by IP or port"
+                    value={networkSearch}
+                    onChange={(_, value) => setNetworkSearch(value.value)}
+                  />
+                )}
               </div>
               {dataView === 'processes' && (
                 <>
@@ -227,19 +297,19 @@ export function ExplorerPage(): React.ReactNode {
                       ))}
                     </TableBody>
                   </Table>
-                  {filteredProcesses.length === 0 && <p className="table-empty">No processes match “{search}”.</p>}
+                  {filteredProcesses.length === 0 && <p className="table-empty">No processes match “{processSearch}”.</p>}
                 </>
               )}
               {dataView === 'network' && (
                 <>
-                  <SectionHeading icon={<DataUsageRegular />} title="Network endpoints" description={`${data.endpoints.length} local endpoints`} />
+                  <SectionHeading icon={<DataUsageRegular />} title="Network endpoints" description={`${filteredEndpoints.length} of ${data.endpoints.length} local endpoints`} />
                   <Table aria-label="Network endpoints" className="data-table">
                     <TableHeader><TableRow>
                       <TableHeaderCell>Process</TableHeaderCell><TableHeaderCell>Protocol</TableHeaderCell>
                       <TableHeaderCell>Local endpoint</TableHeaderCell><TableHeaderCell>Remote endpoint</TableHeaderCell><TableHeaderCell>State</TableHeaderCell>
                     </TableRow></TableHeader>
                     <TableBody>
-                      {data.endpoints.map((endpoint) => (
+                      {filteredEndpoints.map((endpoint) => (
                         <TableRow key={endpoint.id}>
                           <TableCell>{data.topology.nodes.find((process) => process.pid === endpoint.pid)?.name ?? `PID ${endpoint.pid}`}</TableCell>
                           <TableCell>{endpoint.protocol}</TableCell>
@@ -250,6 +320,7 @@ export function ExplorerPage(): React.ReactNode {
                       ))}
                     </TableBody>
                   </Table>
+                  {filteredEndpoints.length === 0 && <p className="table-empty">No endpoints match “{networkSearch}”.</p>}
                 </>
               )}
               {dataView === 'details' && (

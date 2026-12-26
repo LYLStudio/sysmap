@@ -69,7 +69,7 @@ export interface SnapshotEdge {
   id: string;
   source: string;
   target: string;
-  type: 'parent' | 'owns';
+  type: 'parent' | 'owns' | 'network';
 }
 
 export interface TopologySnapshot {

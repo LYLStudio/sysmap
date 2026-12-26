@@ -1,10 +1,8 @@
-from pathlib import Path
-
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi import Path as ApiPath
 from fastapi.responses import JSONResponse
 
-from app.collector.linux import collect_endpoints, collect_processes, host_name
+from app.collector.linux import collect_endpoints, collect_processes, host_name, host_proc_root
 from app.collector.topology import build_topology, process_relationships
 from app.model.topology import (
     EndpointListResponse,
@@ -40,8 +38,12 @@ def _endpoint_map(snapshot: TopologySnapshot) -> dict[int, list[NetworkEndpoint]
     responses={503: {"model": HealthResponse}},
 )
 def get_health() -> HealthResponse | JSONResponse:
-    proc_available = Path("/proc").is_dir()
-    services = {"processDiscovery": proc_available, "networkDiscovery": proc_available}
+    proc_root = host_proc_root()
+    proc_available = proc_root.is_dir()
+    services = {
+        "processDiscovery": proc_available,
+        "networkDiscovery": proc_available and (proc_root / "net").is_dir(),
+    }
     health = HealthResponse(
         status="healthy" if all(services.values()) else "unhealthy",
         services=services,

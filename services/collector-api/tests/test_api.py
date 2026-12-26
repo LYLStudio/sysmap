@@ -86,6 +86,20 @@ def test_openapi_and_health_endpoints_are_available() -> None:
     assert client.get("/api/docs").status_code == 200
 
 
+def test_health_uses_configured_host_proc_root(tmp_path, monkeypatch) -> None:
+    proc_root = tmp_path / "host-proc"
+    (proc_root / "net").mkdir(parents=True)
+    monkeypatch.setenv("HOST_PROC", str(proc_root))
+
+    health = client.get("/api/health")
+
+    assert health.status_code == 200
+    assert health.json()["services"] == {
+        "processDiscovery": True,
+        "networkDiscovery": True,
+    }
+
+
 def test_discovery_routes_return_processes_topology_and_endpoints(monkeypatch) -> None:
     snapshot = _live_snapshot()
     monkeypatch.setattr(api_routes, "build_topology", lambda: snapshot)

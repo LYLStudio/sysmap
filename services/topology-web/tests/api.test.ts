@@ -101,6 +101,41 @@ describe('live topology API', () => {
     });
   });
 
+  it('preserves directed network relationships from the collector', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse({
+      host: 'local-host',
+      capturedAt: topology.capturedAt,
+      nodes: [
+        processNode,
+        {
+          id: 'process:30',
+          type: 'process',
+          label: 'server',
+          process: {
+            pid: 30,
+            parentPid: 1,
+            name: 'server',
+            executable: '/usr/bin/server',
+            uid: 1000,
+            username: 'operator',
+            state: 'S',
+          },
+          endpoint: null,
+        },
+      ],
+      edges: [{
+        id: 'network:12:30',
+        source: 'process:12',
+        target: 'process:30',
+        type: 'network',
+      }],
+    }));
+
+    const result = await api.getTopology();
+
+    expect(result.edges).toEqual([{ sourcePid: 12, targetPid: 30, kind: 'network' }]);
+  });
+
   it('maps process details and returns null for a process not found response', async () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(jsonResponse({

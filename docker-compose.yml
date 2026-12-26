@@ -2,7 +2,8 @@ services:
   collector-api:
     build:
       context: ./services/collector-api
-    command: uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
+    command: uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8000
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
     ports:
       - "127.0.0.1:8000:8000"
     volumes:

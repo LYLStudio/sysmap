@@ -44,6 +44,29 @@ describe('snapshot validation', () => {
     })).toBe(true);
   });
 
+  it('accepts directed process-to-process network edges', () => {
+    expect(isTopologySnapshot({
+      schemaVersion: 1,
+      host: 'local-host',
+      capturedAt: '2026-12-26T14:10:00Z',
+      nodes: [
+        processNode,
+        {
+          ...processNode,
+          id: 'process:2',
+          label: 'client',
+          process: { ...processNode.process, pid: 2, parentPid: 1, name: 'client' },
+        },
+      ],
+      edges: [{
+        id: 'network:2:1',
+        source: 'process:2',
+        target: 'process:1',
+        type: 'network',
+      }],
+    })).toBe(true);
+  });
+
   it('accepts a collector-shaped process and endpoint snapshot', () => {
     expect(isTopologySnapshot({
       schemaVersion: 1,

@@ -57,6 +57,21 @@ def test_collectors_normalize_processes_and_socket_ownership(tmp_path: Path) -> 
     assert endpoints[0].pid == 100
 
 
+def test_collectors_use_configured_host_proc_root(tmp_path: Path, monkeypatch) -> None:
+    proc_root = _proc_fixture(tmp_path)
+    monkeypatch.setenv("HOST_PROC", str(proc_root))
+
+    assert [process.pid for process in collect_processes()] == [100, 101]
+    assert collect_endpoints()[0].pid == 100
+
+
+def test_collectors_return_empty_results_for_unavailable_proc_root(tmp_path: Path) -> None:
+    missing_proc_root = tmp_path / "missing-proc"
+
+    assert collect_processes(missing_proc_root) == []
+    assert collect_endpoints(missing_proc_root) == []
+
+
 def test_topology_links_parent_and_owned_endpoint(tmp_path: Path) -> None:
     snapshot = build_topology(_proc_fixture(tmp_path), host="test-host")
     relationships = process_relationships(snapshot, 100)
@@ -69,6 +84,29 @@ def test_topology_links_parent_and_owned_endpoint(tmp_path: Path) -> None:
     assert parents == []
     assert [child.pid for child in children] == [101]
     assert [endpoint.local_port for endpoint in endpoints] == [8080]
+
+
+def test_topology_links_local_tcp_client_to_listening_server_without_self_edges(
+    tmp_path: Path,
+) -> None:
+    proc_root = _proc_fixture(tmp_path)
+    parent_fd = proc_root / "100" / "fd"
+    child_fd = proc_root / "101" / "fd"
+    (parent_fd / "4").symlink_to("socket:[12346]")
+    (child_fd / "4").symlink_to("socket:[12347]")
+    (proc_root / "net" / "tcp").write_text(
+        "sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n"
+        "0: 0100007F:1F90 00000000:0000 0A 0:0 00:00000000 0 0 0 12345\n"
+        "1: 0100007F:1F90 0100007F:C350 01 0:0 00:00000000 0 0 0 12346\n"
+        "2: 0100007F:C350 0100007F:1F90 01 0:0 00:00000000 0 0 0 12347\n"
+    )
+
+    snapshot = build_topology(proc_root, host="test-host")
+    network_edges = [edge for edge in snapshot.edges if edge.type == "network"]
+
+    assert [(edge.source, edge.target) for edge in network_edges] == [
+        ("process:101", "process:100")
+    ]
 
 
 def test_relationships_returns_none_for_missing_process() -> None:

@@ -1,0 +1,169 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '../src/api';
+import type { NetworkEndpoint, ProcessRecord, Topology, TopologyEdge } from '../src/types/topology';
+import { ExplorerPage } from '../src/pages/ExplorerPage';
+
+vi.mock('../src/api', () => ({
+  api: {
+    getTopology: vi.fn(),
+    listEndpoints: vi.fn(),
+    getProcess: vi.fn(),
+    getTopologySnapshot: vi.fn(),
+  },
+}));
+
+vi.mock('../src/graph/TopologyGraph', () => ({
+  TopologyGraph: ({
+    processes,
+    edges,
+    endpoints,
+    centerPid,
+  }: {
+    processes: ProcessRecord[];
+    edges: TopologyEdge[];
+    endpoints: NetworkEndpoint[];
+    centerPid: number;
+  }) => (
+    <div
+      data-testid="topology-graph"
+      data-pids={processes.map((process) => process.pid).join(',')}
+      data-edges={edges.length}
+      data-endpoints={endpoints.map((endpoint) => endpoint.localAddress).join(',')}
+      data-center-pid={centerPid}
+    />
+  ),
+}));
+
+const processes: ProcessRecord[] = [
+  { pid: 1, name: 'init', parentPid: null, user: 'root', state: 'running', command: '/sbin/init', startedAt: 'now' },
+  { pid: 12, name: 'worker', parentPid: 1, user: 'operator', state: 'running', command: '/usr/bin/worker', startedAt: 'now' },
+];
+const topology: Topology = {
+  host: 'local-host',
+  capturedAt: '2026-01-01T00:00:00Z',
+  nodes: processes,
+  edges: [{ sourcePid: 1, targetPid: 12, kind: 'parent' }],
+};
+const endpoints: NetworkEndpoint[] = [
+  {
+    id: 'endpoint-1',
+    pid: 12,
+    protocol: 'TCP',
+    localAddress: '127.0.0.1:8080',
+    remoteAddress: '10.0.0.2:443',
+    state: 'LISTEN',
+  },
+  {
+    id: 'endpoint-2',
+    pid: 1,
+    protocol: 'UDP',
+    localAddress: '0.0.0.0:53',
+    remoteAddress: null,
+    state: 'BOUND',
+  },
+];
+
+describe('Explorer filters', () => {
+  beforeEach(() => {
+    vi.stubGlobal('NodeFilter', window.NodeFilter);
+    vi.mocked(api.getTopology).mockResolvedValue(topology);
+    vi.mocked(api.listEndpoints).mockResolvedValue(endpoints);
+    vi.mocked(api.getProcess).mockResolvedValue({
+      process: processes[0],
+      parent: null,
+      children: [processes[1]],
+      endpoints: [],
+    });
+    vi.mocked(api.getTopologySnapshot).mockResolvedValue({
+      schemaVersion: 1,
+      ...topology,
+      nodes: [],
+      edges: [],
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it('filters process topology nodes and relationships with the PID search', async () => {
+    render(<ExplorerPage />);
+    const graph = await screen.findByTestId('topology-graph');
+    expect(graph).toHaveAttribute('data-pids', '1,12');
+    expect(graph).toHaveAttribute('data-edges', '1');
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search processes' }), {
+      target: { value: '12' },
+    });
+
+    await waitFor(() => {
+      expect(graph).toHaveAttribute('data-pids', '12');
+      expect(graph).toHaveAttribute('data-edges', '0');
+    });
+  });
+
+  it('shows one-hop network peers around the filtered PID without recursively expanding', async () => {
+    const server: ProcessRecord = {
+      pid: 30,
+      name: 'server',
+      parentPid: 1,
+      user: 'operator',
+      state: 'running',
+      command: '/usr/bin/server',
+      startedAt: 'now',
+    };
+    const downstream: ProcessRecord = {
+      ...server,
+      pid: 40,
+      name: 'downstream',
+    };
+    vi.mocked(api.getTopology).mockResolvedValue({
+      ...topology,
+      nodes: [...processes, server, downstream],
+      edges: [
+        ...topology.edges,
+        { sourcePid: 12, targetPid: 30, kind: 'network' },
+        { sourcePid: 30, targetPid: 40, kind: 'network' },
+      ],
+    });
+    render(<ExplorerPage />);
+    await screen.findByTestId('topology-graph');
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search processes' }), {
+      target: { value: '12' },
+    });
+
+    const graph = screen.getByTestId('topology-graph');
+    await waitFor(() => {
+      expect(graph).toHaveAttribute('data-pids', '12,30');
+      expect(graph).toHaveAttribute('data-center-pid', '12');
+      expect(graph).toHaveAttribute('data-edges', '1');
+    });
+  });
+
+  it('filters network endpoints by IP or port and updates their topology context', async () => {
+    render(<ExplorerPage />);
+    await screen.findByTestId('topology-graph');
+    fireEvent.click(screen.getAllByRole('tab', { name: 'Network' })[0]);
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search network endpoints' }), {
+      target: { value: '10.0.0.2' },
+    });
+
+    const graph = screen.getByTestId('topology-graph');
+    await waitFor(() => {
+      expect(graph).toHaveAttribute('data-pids', '12');
+      expect(graph).toHaveAttribute('data-endpoints', '127.0.0.1:8080');
+    });
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search network endpoints' }), {
+      target: { value: '53' },
+    });
+    await waitFor(() => {
+      expect(graph).toHaveAttribute('data-pids', '1');
+      expect(graph).toHaveAttribute('data-endpoints', '0.0.0.0:53');
+    });
+  });
+});

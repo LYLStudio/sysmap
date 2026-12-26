@@ -1,5 +1,6 @@
 import hashlib
 import ipaddress
+import os
 import pwd
 import re
 import socket
@@ -22,6 +23,10 @@ TCP_STATES = {
     "0B": "CLOSING",
     "0C": "NEW_SYN_RECV",
 }
+
+
+def host_proc_root() -> Path:
+    return Path(os.environ.get("HOST_PROC") or "/proc")
 
 
 def _proc_entries(proc_root: Path) -> list[Path]:
@@ -55,7 +60,8 @@ def _username(uid: int | None) -> str | None:
         return None
 
 
-def collect_processes(proc_root: Path = Path("/proc")) -> list[ProcessInfo]:
+def collect_processes(proc_root: Path | None = None) -> list[ProcessInfo]:
+    proc_root = proc_root or host_proc_root()
     processes: list[ProcessInfo] = []
     for entry in _proc_entries(proc_root):
         try:
@@ -173,7 +179,8 @@ def _unix_sockets(proc_root: Path) -> list[tuple[int, str]]:
     return sockets
 
 
-def collect_endpoints(proc_root: Path = Path("/proc")) -> list[NetworkEndpoint]:
+def collect_endpoints(proc_root: Path | None = None) -> list[NetworkEndpoint]:
+    proc_root = proc_root or host_proc_root()
     owners = _read_socket_inodes(proc_root)
     socket_rows: dict[str, NetworkEndpoint] = {}
 

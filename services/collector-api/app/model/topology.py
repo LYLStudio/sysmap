@@ -59,7 +59,7 @@ class TopologyEdge(StrictModel):
     id: str = Field(min_length=1)
     source: str = Field(min_length=1)
     target: str = Field(min_length=1)
-    type: Literal["parent", "owns"]
+    type: Literal["parent", "owns", "network"]
 
 
 class TopologySnapshot(StrictModel):
@@ -92,7 +92,12 @@ class TopologySnapshot(StrictModel):
                 and source.type == "process"
                 and target.type == "endpoint"
             )
-            if not (valid_parent_edge or valid_owns_edge):
+            valid_network_edge = (
+                edge.type == "network"
+                and source.type == "process"
+                and target.type == "process"
+            )
+            if not (valid_parent_edge or valid_owns_edge or valid_network_edge):
                 raise ValueError("edge type must match its node types")
         return self
 

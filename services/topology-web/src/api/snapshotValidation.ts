@@ -48,7 +48,7 @@ function isEdge(value: unknown): value is SnapshotEdge {
     && typeof value.id === 'string'
     && typeof value.source === 'string'
     && typeof value.target === 'string'
-    && (value.type === 'parent' || value.type === 'owns');
+    && (value.type === 'parent' || value.type === 'owns' || value.type === 'network');
 }
 
 function hasValidGraph(nodes: SnapshotNode[], edges: SnapshotEdge[]): boolean {
@@ -60,9 +60,10 @@ function hasValidGraph(nodes: SnapshotNode[], edges: SnapshotEdge[]): boolean {
   return edges.every((edge) => {
     const source = nodesById.get(edge.source);
     const target = nodesById.get(edge.target);
-    return edge.type === 'parent'
-      ? source?.type === 'process' && target?.type === 'process'
-      : source?.type === 'process' && target?.type === 'endpoint';
+    if (edge.type === 'owns') {
+      return source?.type === 'process' && target?.type === 'endpoint';
+    }
+    return source?.type === 'process' && target?.type === 'process';
   });
 }
 

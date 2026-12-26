@@ -120,7 +120,7 @@ function parseSnapshotEdge(value: unknown): SnapshotEdge {
     || typeof value.id !== 'string'
     || typeof value.source !== 'string'
     || typeof value.target !== 'string'
-    || (value.type !== 'parent' && value.type !== 'owns')
+    || (value.type !== 'parent' && value.type !== 'owns' && value.type !== 'network')
   ) {
     throw new Error('The collector returned an invalid topology edge.');
   }
@@ -222,12 +222,12 @@ function toTopology(snapshot: ApiTopology): Topology {
     )),
   );
   const edges = snapshot.edges.flatMap((edge) => {
-    if (edge.type !== 'parent') return [];
+    if (edge.type === 'owns') return [];
     const sourcePid = processIds.get(edge.source);
     const targetPid = processIds.get(edge.target);
     return sourcePid === undefined || targetPid === undefined
       ? []
-      : [{ sourcePid, targetPid, kind: 'parent' as const }];
+      : [{ sourcePid, targetPid, kind: edge.type }];
   });
   return {
     host: snapshot.host,

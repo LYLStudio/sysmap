@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
@@ -18,6 +18,11 @@ export function useThemeMode(): {
 } {
   const [mode, setMode] = useState<ThemeMode>(readMode);
   const [systemTheme, setSystemTheme] = useState<'light' | 'dark'>(getSystemTheme);
+  const resolvedTheme = mode === 'system' ? systemTheme : mode;
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = resolvedTheme;
+  }, [resolvedTheme]);
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -35,7 +40,7 @@ export function useThemeMode(): {
 
   return {
     mode,
-    resolvedTheme: mode === 'system' ? systemTheme : mode,
+    resolvedTheme,
     toggleTheme,
   };
 }
