@@ -1,0 +1,35 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Linux Collector API (debug)",
+      "type": "debugpy",
+      "request": "attach",
+      "connect": {
+        "host": "127.0.0.1",
+        "port": 9091
+      },
+      "justMyCode": true,
+      "preLaunchTask": "linux-collector-api: uvicorn start"
+    },
+    {
+      "name": "Topology Web UI (debug)",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://localhost:5173",
+      "webRoot": "${workspaceFolder}/services/topology-web",
+      "preLaunchTask": "topology-web-ui dev"
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Debug All Services",
+      "configurations": [
+        "Linux Collector API (debug)",
+        "Topology Web UI (debug)"
+      ],
+      "preLaunchTask": "debug-all-services: start services",
+      "stopAll": true
+    }
+  ]
+}

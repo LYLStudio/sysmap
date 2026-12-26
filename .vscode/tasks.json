@@ -1,0 +1,97 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "type": "shell",
+      "label": "linux-collector-api: uv sync",
+      "command": "uv sync --extra dev",
+      "options": {
+        "cwd": "${workspaceFolder}/services/collector-api"
+      },
+      "problemMatcher": [],
+      "runOptions": {
+        "instanceLimit": 1,
+        "instancePolicy": "silent"
+      }
+    },
+    {
+      "type": "shell",
+      "label": "linux-collector-api: python compile",
+      "command": ".venv/bin/python -m compileall -q app",
+      "dependsOn": [
+        "linux-collector-api: uv sync"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}/services/collector-api"
+      },
+      "problemMatcher": [],
+      "runOptions": {
+        "instanceLimit": 1,
+        "instancePolicy": "silent"
+      }
+    },
+    {
+      "type": "shell",
+      "label": "linux-collector-api: uvicorn start",
+      "command": "uv run python -Xfrozen_modules=off -m debugpy --listen 127.0.0.1:9091 -m uvicorn app.main:app --host 127.0.0.1 --port 8000",
+      "dependsOn": [
+        "linux-collector-api: python compile"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}/services/collector-api"
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "python",
+        "pattern": {
+          "regexp": "^$"
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "Uvicorn running on",
+          "endsPattern": "Uvicorn running on"
+        }
+      },
+      "runOptions": {
+        "instanceLimit": 1,
+        "instancePolicy": "silent"
+      }
+    },
+    {
+      "type": "shell",
+      "label": "topology-web-ui dev",
+      "command": "npm run dev -- --port 5173 --strictPort",
+      "options": {
+        "cwd": "${workspaceFolder}/services/topology-web"
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "vite",
+        "pattern": {
+          "regexp": "^$"
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "VITE",
+          "endsPattern": "Local:"
+        }
+      },
+      "runOptions": {
+        "instanceLimit": 1,
+        "instancePolicy": "silent"
+      }
+    },
+    {
+      "label": "debug-all-services: start services",
+      "dependsOn": [
+        "linux-collector-api: uvicorn start",
+        "topology-web-ui dev"
+      ],
+      "dependsOrder": "sequence",
+      "runOptions": {
+        "instanceLimit": 1,
+        "instancePolicy": "silent"
+      }
+    }
+  ]
+}

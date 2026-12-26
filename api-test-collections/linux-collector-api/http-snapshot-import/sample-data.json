@@ -1,0 +1,9 @@
+{
+  "snapshot": {
+    "host": "api-test-host",
+    "capturedAt": "2026-12-26T08:15:43Z",
+    "nodes": [],
+    "edges": []
+  },
+  "fileName": "api-test-snapshot.json"
+}

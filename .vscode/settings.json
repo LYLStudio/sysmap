@@ -1,0 +1,10 @@
+{
+  "chat.editor.preferCopilotHarness": true,
+  "chat.defaultToCopilotHarness": true,
+  "chat.agent.maxRequests": 9999,
+  "debug.onTaskErrors": "debugAnyway",
+  "python.defaultInterpreterPath": "${workspaceFolder}/services/collector-api/.venv",
+  "files.exclude": {
+    "**/node_modules": true
+  }
+}

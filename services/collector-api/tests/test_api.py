@@ -1,0 +1,190 @@
+from datetime import datetime, timezone
+
+from fastapi.testclient import TestClient
+
+from app.api import routes as api_routes
+from app.main import app
+from app.model.topology import (
+    NetworkEndpoint,
+    ProcessInfo,
+    TopologyEdge,
+    TopologyNode,
+    TopologySnapshot,
+)
+
+client = TestClient(app)
+
+
+def _snapshot() -> dict:
+    return {
+        "host": "fixture-host",
+        "captured_at": datetime(2026, 1, 1, tzinfo=timezone.utc).isoformat(),
+        "nodes": [
+            {
+                "id": "process:12",
+                "type": "process",
+                "label": "worker",
+                "process": ProcessInfo(pid=12, name="worker").model_dump(),
+                "endpoint": None,
+            }
+        ],
+        "edges": [],
+    }
+
+
+def _live_snapshot() -> TopologySnapshot:
+    parent = ProcessInfo(pid=1, name="init")
+    worker = ProcessInfo(pid=2, parent_pid=1, name="worker")
+    endpoint = NetworkEndpoint(
+        id="endpoint:tcp:123:2",
+        protocol="tcp",
+        local_address="127.0.0.1",
+        local_port=8080,
+        state="LISTEN",
+        pid=2,
+    )
+    return TopologySnapshot(
+        host="fixture-host",
+        captured_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        nodes=[
+            TopologyNode(id="process:1", type="process", label="init", process=parent),
+            TopologyNode(id="process:2", type="process", label="worker", process=worker),
+            TopologyNode(
+                id=endpoint.id,
+                type="endpoint",
+                label="tcp 127.0.0.1:8080",
+                endpoint=endpoint,
+            ),
+        ],
+        edges=[
+            TopologyEdge(
+                id="parent:1:2",
+                source="process:1",
+                target="process:2",
+                type="parent",
+            ),
+            TopologyEdge(
+                id=f"owns:2:{endpoint.id}",
+                source="process:2",
+                target=endpoint.id,
+                type="owns",
+            ),
+        ],
+    )
+
+
+def test_openapi_and_health_endpoints_are_available() -> None:
+    health = client.get("/api/health")
+    schema = client.get("/api/openapi.json")
+
+    assert health.status_code == 200
+    assert health.json()["status"] == "healthy"
+    assert schema.status_code == 200
+    assert "/api/topology" in schema.json()["paths"]
+    assert "/api/snapshots" in schema.json()["paths"]
+    assert "/api/snapshots/{snapshotId}/export" in schema.json()["paths"]
+    assert client.get("/api/docs").status_code == 200
+
+
+def test_discovery_routes_return_processes_topology_and_endpoints(monkeypatch) -> None:
+    snapshot = _live_snapshot()
+    monkeypatch.setattr(api_routes, "build_topology", lambda: snapshot)
+    monkeypatch.setattr(
+        api_routes,
+        "collect_processes",
+        lambda: [node.process for node in snapshot.nodes[:2]],
+    )
+    monkeypatch.setattr(api_routes, "collect_endpoints", lambda: [snapshot.nodes[2].endpoint])
+
+    topology = client.get("/api/topology")
+    processes = client.get(
+        "/api/processes",
+        params={"parentPid": 1, "hasNetwork": "true"},
+    )
+    endpoints = client.get("/api/network/endpoints")
+    detail = client.get("/api/processes/2")
+
+    assert topology.status_code == 200
+    assert topology.json()["host"] == "fixture-host"
+    assert processes.status_code == 200
+    assert [process["pid"] for process in processes.json()["processes"]] == [2]
+    assert endpoints.status_code == 200
+    assert endpoints.json()["endpoints"][0]["localPort"] == 8080
+    assert detail.status_code == 200
+    assert [parent["pid"] for parent in detail.json()["parents"]] == [1]
+    assert [child["pid"] for child in detail.json()["children"]] == []
+    assert [endpoint["id"] for endpoint in detail.json()["endpoints"]] == [
+        "endpoint:tcp:123:2"
+    ]
+
+
+def test_process_not_found_uses_standard_error_shape() -> None:
+    response = client.get("/api/processes/999999999")
+
+    assert response.status_code == 404
+    assert response.json() == {
+        "error": {
+            "code": "NOT_FOUND",
+            "message": "Process 999999999 was not found",
+            "details": None,
+        }
+    }
+
+
+def test_invalid_pid_query_uses_standard_validation_shape() -> None:
+    response = client.get("/api/processes", params={"parentPid": "-1"})
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert response.json()["error"]["details"]
+
+
+def test_snapshot_import_then_export_round_trips() -> None:
+    imported = client.post(
+        "/api/snapshots/import",
+        json={"snapshot": _snapshot(), "fileName": "test-baseline.json"},
+    )
+
+    assert imported.status_code == 200
+    snapshot_id = imported.json()["snapshotId"]
+    listed = client.get("/api/snapshots")
+    exported = client.get(f"/api/snapshots/{snapshot_id}/export")
+
+    assert listed.status_code == 200
+    assert listed.json()["snapshots"] == [
+        {
+            "id": snapshot_id,
+            "fileName": "test-baseline.json",
+            "host": "fixture-host",
+            "capturedAt": "2026-01-01T00:00:00Z",
+            "processCount": 1,
+            "status": "valid",
+        }
+    ]
+    assert exported.status_code == 200
+    assert exported.json()["host"] == "fixture-host"
+    assert exported.json()["capturedAt"]
+    assert exported.json()["nodes"][0]["process"]["pid"] == 12
+
+
+def test_invalid_snapshot_is_rejected_with_standard_error_shape() -> None:
+    payload = _snapshot()
+    payload["edges"] = [
+        {
+            "id": "owns:12:missing",
+            "source": "process:12",
+            "target": "endpoint:missing",
+            "type": "owns",
+        }
+    ]
+    response = client.post("/api/snapshots/import", json={"snapshot": payload})
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_unknown_snapshot_export_returns_not_found() -> None:
+    response = client.get("/api/snapshots/missing/export")
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "NOT_FOUND"
