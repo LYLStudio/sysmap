@@ -4,8 +4,10 @@ import type {
   NetworkEndpoint,
   ProcessDetails,
   ProcessRecord,
+  RemoteApiDefaults,
+  RemoteDeploymentConfiguration,
   RemoteDeploymentResult,
-  RemoteDeploymentSettings,
+  RemoteDeploymentTarget,
   SnapshotRecord,
   Topology,
   TopologySnapshot,
@@ -14,12 +16,14 @@ import type {
 export interface ApiClient {
   getHealth(): Promise<HostHealth | null>;
   getFleetTopology(): Promise<FleetTopology>;
-  listRemoteDeployments(): Promise<RemoteDeploymentSettings[]>;
-  saveRemoteDeployment(settings: RemoteDeploymentSettings): Promise<RemoteDeploymentSettings>;
-  deployRemoteHost(hostId: string, archive: File): Promise<RemoteDeploymentResult>;
-  getRemoteDeploymentStatus(hostId: string): Promise<RemoteDeploymentResult>;
-  startRemoteDeployment(hostId: string): Promise<RemoteDeploymentResult>;
-  stopRemoteDeployment(hostId: string): Promise<RemoteDeploymentResult>;
+  getRemoteDeploymentConfiguration(): Promise<RemoteDeploymentConfiguration>;
+  saveRemoteApiDefaults(defaults: RemoteApiDefaults): Promise<RemoteApiDefaults>;
+  saveRemoteDeploymentTarget(target: RemoteDeploymentTarget): Promise<RemoteDeploymentTarget>;
+  deleteRemoteDeploymentTarget(hostId: string): Promise<void>;
+  deployRemoteHost(hostId: string, archive: File, password?: string): Promise<RemoteDeploymentResult>;
+  getRemoteDeploymentStatus(hostId: string, password?: string): Promise<RemoteDeploymentResult>;
+  startRemoteDeployment(hostId: string, password?: string): Promise<RemoteDeploymentResult>;
+  stopRemoteDeployment(hostId: string, password?: string): Promise<RemoteDeploymentResult>;
   getTopology(): Promise<Topology>;
   getTopologySnapshot(): Promise<TopologySnapshot>;
   listProcesses(): Promise<ProcessRecord[]>;

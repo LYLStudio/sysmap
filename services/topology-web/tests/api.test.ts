@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../src/api';
 import type {
+  RemoteApiDefaults,
+  RemoteDeploymentTarget,
   RemoteDeploymentResult,
-  RemoteDeploymentSettings,
   SnapshotNode,
   TopologySnapshot,
 } from '../src/types/topology';
@@ -187,71 +188,86 @@ describe('live topology API', () => {
     });
   });
 
-  it('saves deployment profiles and calls remote lifecycle endpoints without exposing secrets', async () => {
-    const settings: RemoteDeploymentSettings = {
+  it('separates API defaults from targets and sends SSH passwords only with operations', async () => {
+    const defaults: RemoteApiDefaults = {
+      bindHost: '0.0.0.0',
+      servicePort: 8443,
+      tlsEnabled: true,
+      tlsCertPath: '/etc/sysmap/cert.pem',
+      tlsKeyPath: '/etc/sysmap/key.pem',
+      caFile: null,
+      bearerEnabled: true,
+      allowInsecureRemote: false,
+    };
+    const target: RemoteDeploymentTarget = {
       id: 'edge-01',
       name: 'Edge host',
       sshHost: 'edge.example',
       sshPort: 22,
       sshUser: 'operator',
-      bindHost: '0.0.0.0',
       serviceHost: 'edge.example',
-      servicePort: 8443,
       installDir: '/home/operator/sysmap',
-      tlsEnabled: true,
-      tlsCertPath: '/home/operator/cert.pem',
-      tlsKeyPath: '/home/operator/key.pem',
-      caFile: null,
-      bearerEnabled: true,
-      allowInsecureRemote: false,
+      authMethod: 'password',
     };
     const result: RemoteDeploymentResult = {
-      hostId: settings.id,
+      hostId: target.id,
       operation: 'deploy',
       state: 'deployed',
       message: 'Deployed.',
     };
+    const config = { apiDefaults: defaults, targets: [target] };
     vi.mocked(fetch)
-      .mockResolvedValueOnce(jsonResponse(settings))
+      .mockResolvedValueOnce(jsonResponse(config))
+      .mockResolvedValueOnce(jsonResponse(defaults))
+      .mockResolvedValueOnce(jsonResponse(target))
       .mockResolvedValueOnce(jsonResponse(result))
       .mockResolvedValueOnce(jsonResponse({ ...result, operation: 'status', state: 'running' }))
       .mockResolvedValueOnce(jsonResponse({ ...result, operation: 'start', state: 'running' }))
       .mockResolvedValueOnce(jsonResponse({ ...result, operation: 'stop', state: 'stopped' }));
 
-    await api.saveRemoteDeployment(settings);
+    await api.getRemoteDeploymentConfiguration();
+    await api.saveRemoteApiDefaults(defaults);
+    await api.saveRemoteDeploymentTarget(target);
     const archive = new File(['portable'], 'sysmap.tar.gz', { type: 'application/gzip' });
-    await api.deployRemoteHost(settings.id, archive);
-    await api.getRemoteDeploymentStatus(settings.id);
-    await api.startRemoteDeployment(settings.id);
-    await api.stopRemoteDeployment(settings.id);
+    const password = 'operator password';
+    await api.deployRemoteHost(target.id, archive, password);
+    await api.getRemoteDeploymentStatus(target.id, password);
+    await api.startRemoteDeployment(target.id, password);
+    await api.stopRemoteDeployment(target.id, password);
 
     const calls = vi.mocked(fetch).mock.calls;
     expect(calls.map(([url]) => url)).toEqual([
-      '/api/deployments/edge-01',
+      '/api/deployments',
+      '/api/deployments/api-defaults',
+      '/api/deployments/targets/edge-01',
       '/api/deployments/edge-01/deploy',
       '/api/deployments/edge-01/status',
       '/api/deployments/edge-01/start',
       '/api/deployments/edge-01/stop',
     ]);
-    expect(calls[0][1]).toMatchObject({
+    expect(calls[1][1]).toMatchObject({
       method: 'PUT',
-      headers: {
+      headers: expect.objectContaining({
         'Content-Type': 'application/json',
         'X-SysMap-Deployment-Action': '1',
-      },
-      body: JSON.stringify(settings),
+      }),
+      body: JSON.stringify(defaults),
     });
-    expect(calls[1][1]).toMatchObject({
+    expect(calls[3][1]).toMatchObject({
       method: 'POST',
       headers: {
         'Content-Type': 'application/gzip',
         'X-SysMap-Deployment-Action': '1',
+        'X-SysMap-SSH-Password': 'b3BlcmF0b3IgcGFzc3dvcmQ',
       },
       body: archive,
     });
-    expect(calls[3][1]).toMatchObject({
+    expect(calls[5][1]).toMatchObject({
       method: 'POST',
-      headers: { 'X-SysMap-Deployment-Action': '1' },
+      headers: {
+        'X-SysMap-Deployment-Action': '1',
+        'X-SysMap-SSH-Password': 'b3BlcmF0b3IgcGFzc3dvcmQ',
+      },
     });
   });
 

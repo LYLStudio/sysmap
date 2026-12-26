@@ -1,3 +1,4 @@
+import base64
 import hmac
 import os
 from pathlib import Path
@@ -14,9 +15,10 @@ from app.collector.topology import build_topology, process_relationships
 from app.deployment import manager as deployment_manager
 from app.deployment.manager import DeploymentError
 from app.model.deployment import (
-    RemoteDeploymentList,
+    RemoteApiDefaults,
+    RemoteDeploymentConfiguration,
     RemoteDeploymentResult,
-    RemoteDeploymentSettings,
+    RemoteDeploymentTarget,
 )
 from app.model.fleet import FleetTopologyResponse
 from app.model.topology import (
@@ -35,6 +37,7 @@ from app.snapshots.store import SnapshotStore
 router = APIRouter(prefix="/api")
 MAX_DEPLOYMENT_UPLOAD_BYTES = 128 * 1024 * 1024
 DEPLOYMENT_ACTION_HEADER = "x-sysmap-deployment-action"
+SSH_PASSWORD_HEADER = "x-sysmap-ssh-password"
 
 
 def _store(request: Request) -> SnapshotStore:
@@ -127,6 +130,49 @@ def _deployment_pair(host_id: str):
         ) from exc
 
 
+def _deployment_password(request: Request, target: RemoteDeploymentTarget) -> str | None:
+    encoded = request.headers.get(SSH_PASSWORD_HEADER)
+    if encoded is None:
+        password = None
+    else:
+        if len(encoded) > 684:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="SSH password exceeds the 512-byte limit",
+            )
+        try:
+            padding = "=" * (-len(encoded) % 4)
+            password = base64.b64decode(
+                encoded + padding,
+                altchars=b"-_",
+                validate=True,
+            ).decode("utf-8")
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="SSH password header is invalid",
+            ) from exc
+    if target.auth_method == "password" and not password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Enter the SSH password for this operation",
+        )
+    if target.auth_method == "key" and password is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This target is configured for SSH key authentication",
+        )
+    if password is not None and (
+        len(password.encode("utf-8")) > 512
+        or any(character in password for character in "\x00\r\n")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="SSH password must be at most 512 UTF-8 bytes and one line",
+        )
+    return password
+
+
 def _require_deployment_action_header(request: Request) -> None:
     if request.headers.get(DEPLOYMENT_ACTION_HEADER) != "1":
         raise HTTPException(
@@ -135,10 +181,10 @@ def _require_deployment_action_header(request: Request) -> None:
         )
 
 
-@router.get("/deployments", response_model=RemoteDeploymentList)
-def list_remote_deployments() -> RemoteDeploymentList:
+@router.get("/deployments", response_model=RemoteDeploymentConfiguration)
+def list_remote_deployments() -> RemoteDeploymentConfiguration:
     try:
-        return RemoteDeploymentList(deployments=deployment_manager.list_deployments())
+        return deployment_manager.get_deployment_configuration()
     except DeploymentError as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -146,23 +192,58 @@ def list_remote_deployments() -> RemoteDeploymentList:
         ) from exc
 
 
-@router.put("/deployments/{hostId}", response_model=RemoteDeploymentSettings)
-def save_remote_deployment(
+@router.put("/deployments/api-defaults", response_model=RemoteApiDefaults)
+def save_remote_api_defaults(
     request: Request,
-    settings: RemoteDeploymentSettings,
-    host_id: str = ApiPath(alias="hostId"),
-) -> RemoteDeploymentSettings:
+    defaults: RemoteApiDefaults,
+) -> RemoteApiDefaults:
     _require_deployment_action_header(request)
-    if settings.id != host_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The deployment ID must match the URL hostId",
-        )
     try:
-        return deployment_manager.save_deployment_settings(settings)
+        return deployment_manager.save_api_defaults(defaults)
     except DeploymentError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+
+@router.put("/deployments/targets/{hostId}", response_model=RemoteDeploymentTarget)
+def save_remote_deployment_target(
+    request: Request,
+    target: RemoteDeploymentTarget,
+    host_id: str = ApiPath(alias="hostId"),
+) -> RemoteDeploymentTarget:
+    _require_deployment_action_header(request)
+    if target.id != host_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The target ID must match the URL hostId",
+        )
+    try:
+        return deployment_manager.save_deployment_target(target)
+    except DeploymentError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+
+@router.delete("/deployments/targets/{hostId}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_remote_deployment_target(
+    request: Request,
+    host_id: str = ApiPath(alias="hostId"),
+) -> None:
+    _require_deployment_action_header(request)
+    try:
+        deployment_manager.delete_deployment_target(host_id)
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Deployment host {host_id} was not found",
+        ) from exc
+    except DeploymentError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(exc),
         ) from exc
 
@@ -173,7 +254,8 @@ async def deploy_remote_host(
     host_id: str = ApiPath(alias="hostId"),
 ) -> RemoteDeploymentResult:
     _require_deployment_action_header(request)
-    settings, peer = _deployment_pair(host_id)
+    target, defaults, peer = _deployment_pair(host_id)
+    password = _deployment_password(request, target)
     temporary_path: Path | None = None
     total_size = 0
     try:
@@ -198,9 +280,11 @@ async def deploy_remote_host(
             )
         result = await run_in_threadpool(
             deployment_manager.deploy_archive,
-            settings,
+            target,
+            defaults,
             peer,
             temporary_path,
+            password,
         )
         return result
     except DeploymentError as exc:
@@ -215,11 +299,14 @@ async def deploy_remote_host(
 
 @router.get("/deployments/{hostId}/status", response_model=RemoteDeploymentResult)
 def get_remote_deployment_status(
+    request: Request,
     host_id: str = ApiPath(alias="hostId"),
 ) -> RemoteDeploymentResult:
-    settings, peer = _deployment_pair(host_id)
+    _require_deployment_action_header(request)
+    target, defaults, peer = _deployment_pair(host_id)
+    password = _deployment_password(request, target)
     try:
-        return deployment_manager.deployment_status(settings, peer)
+        return deployment_manager.deployment_status(target, defaults, peer, password)
     except DeploymentError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -233,9 +320,10 @@ def start_remote_deployment(
     host_id: str = ApiPath(alias="hostId"),
 ) -> RemoteDeploymentResult:
     _require_deployment_action_header(request)
-    settings, peer = _deployment_pair(host_id)
+    target, defaults, peer = _deployment_pair(host_id)
+    password = _deployment_password(request, target)
     try:
-        return deployment_manager.start_deployment(settings, peer)
+        return deployment_manager.start_deployment(target, defaults, peer, password)
     except DeploymentError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -249,9 +337,10 @@ def stop_remote_deployment(
     host_id: str = ApiPath(alias="hostId"),
 ) -> RemoteDeploymentResult:
     _require_deployment_action_header(request)
-    settings, peer = _deployment_pair(host_id)
+    target, defaults, peer = _deployment_pair(host_id)
+    password = _deployment_password(request, target)
     try:
-        return deployment_manager.stop_deployment(settings, peer)
+        return deployment_manager.stop_deployment(target, defaults, peer, password)
     except DeploymentError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,

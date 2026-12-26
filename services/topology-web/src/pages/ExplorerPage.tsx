@@ -19,14 +19,15 @@ import {
   SearchRegular,
   ServerRegular,
 } from '@fluentui/react-icons';
-import { useCallback, useDeferredValue, useMemo, useState } from 'react';
+import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
+import { parseFleetTopology } from '../api/client';
 import { AsyncState } from '../components/AsyncState';
 import { FleetTopologyPanel } from '../components/FleetTopologyPanel';
 import { SectionHeading } from '../components/SectionHeading';
 import { TopologyGraph } from '../graph/TopologyGraph';
 import { useAsyncData } from '../hooks/useAsyncData';
-import type { NetworkEndpoint, Topology } from '../types/topology';
+import type { FleetTopology, NetworkEndpoint, Topology } from '../types/topology';
 import {
   buildProcessTree,
   filterNetworkEndpoints,
@@ -52,6 +53,7 @@ function downloadJson(fileName: string, value: unknown): void {
 }
 
 export function ExplorerPage(): React.ReactNode {
+  const fleetFileInput = useRef<HTMLInputElement>(null);
   const [selectedPid, setSelectedPid] = useState(1);
   const [processSearch, setProcessSearch] = useState('');
   const [networkSearch, setNetworkSearch] = useState('');
@@ -62,6 +64,11 @@ export function ExplorerPage(): React.ReactNode {
   const [expandedNetworkProcesses, setExpandedNetworkProcesses] = useState<Set<string>>(() => new Set());
   const [expandedNetworkProtocols, setExpandedNetworkProtocols] = useState<Set<string>>(() => new Set());
   const [exportError, setExportError] = useState<string>();
+  const [fleetImportError, setFleetImportError] = useState<string>();
+  const [importedFleet, setImportedFleet] = useState<{
+    name: string;
+    topology: FleetTopology;
+  }>();
   const loadExplorer = useCallback(
     async (): Promise<ExplorerData> => {
       const [currentTopology, currentEndpoints] = await Promise.all([api.getTopology(), api.listEndpoints()]);
@@ -76,6 +83,7 @@ export function ExplorerPage(): React.ReactNode {
   const detailsRequest = useAsyncData(detailsLoader);
   const data = request.data;
   const selectedProcess = detailsRequest.data?.process;
+  const displayedFleet = importedFleet?.topology ?? fleetRequest.data;
 
   const processTree = useMemo(
     () => buildProcessTree(data?.topology.nodes ?? []),
@@ -176,6 +184,26 @@ export function ExplorerPage(): React.ReactNode {
     }
   }
 
+  async function importFleetFile(file: File | undefined): Promise<void> {
+    if (!file) return;
+    setFleetImportError(undefined);
+    try {
+      const parsed: unknown = JSON.parse(await file.text());
+      setImportedFleet({ name: file.name, topology: parseFleetTopology(parsed) });
+    } catch (cause: unknown) {
+      setFleetImportError(
+        cause instanceof Error ? cause.message : 'The multi-host topology could not be imported.',
+      );
+    }
+  }
+
+  function refreshTopology(): void {
+    setImportedFleet(undefined);
+    setFleetImportError(undefined);
+    request.retry();
+    fleetRequest.retry();
+  }
+
   return (
     <main className="page-content explorer-page">
       <header className="page-title-row explorer-title-row">
@@ -188,28 +216,58 @@ export function ExplorerPage(): React.ReactNode {
           <Button
             appearance="secondary"
             icon={<ArrowClockwiseRegular />}
-            onClick={() => { request.retry(); fleetRequest.retry(); }}
+            onClick={refreshTopology}
           >
             Refresh topology
           </Button>
+          <Button
+            appearance="secondary"
+            icon={<ArrowDownloadRegular />}
+            onClick={() => fleetFileInput.current?.click()}
+          >
+            Import multi-host JSON
+          </Button>
+          <a className="sample-topology-link" href="/examples/multi-host-topology.json" download>
+            Download example
+          </a>
           <Button appearance="primary" icon={<ArrowDownloadRegular />} onClick={() => void exportCurrentTopology()}>
             Export topology JSON
           </Button>
         </div>
       </header>
 
+      <input
+        ref={fleetFileInput}
+        className="visually-hidden"
+        type="file"
+        accept="application/json,.json"
+        aria-label="Import multi-host topology JSON"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          void importFleetFile(file);
+        }}
+      />
       {exportError && <MessageBar intent="error"><MessageBarBody>{exportError}</MessageBarBody></MessageBar>}
+      {fleetImportError && (
+        <MessageBar intent="error"><MessageBarBody>{fleetImportError}</MessageBarBody></MessageBar>
+      )}
+      {importedFleet && (
+        <MessageBar intent="info">
+          <MessageBarBody>
+            Showing imported multi-host topology: {importedFleet.name}. Select Refresh topology to return to live data.
+          </MessageBarBody>
+        </MessageBar>
+      )}
       {fleetRequest.status === 'error' && (
         <MessageBar intent="warning">
           <MessageBarBody>Multi-host collection failed: {fleetRequest.error?.message}</MessageBarBody>
         </MessageBar>
       )}
-      {fleetRequest.status === 'loading' && (
+      {!importedFleet && fleetRequest.status === 'loading' && (
         <p className="fleet-loading" role="status">Collecting configured host topologies…</p>
       )}
-      {fleetRequest.status === 'success' && fleetRequest.data && (
-        <FleetTopologyPanel fleet={fleetRequest.data} />
-      )}
+      {displayedFleet && <FleetTopologyPanel fleet={displayedFleet} />}
       <AsyncState
         status={request.status}
         error={request.error}

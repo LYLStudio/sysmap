@@ -3,7 +3,10 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 
-from app.model.deployment import RemoteDeploymentSettings
+from app.model.deployment import (
+    RemoteApiDefaults,
+    RemoteDeploymentTarget,
+)
 from app.model.topology import StrictModel, TopologySnapshot
 
 
@@ -59,7 +62,8 @@ class FleetPeerConfig(StrictModel):
 
 class FleetConfig(StrictModel):
     hosts: list[FleetPeerConfig] = Field(default_factory=list)
-    deployments: list[RemoteDeploymentSettings] = Field(default_factory=list)
+    api_defaults: RemoteApiDefaults | None = None
+    deployment_targets: list[RemoteDeploymentTarget] = Field(default_factory=list)
 
     @field_validator("hosts")
     @classmethod
@@ -69,15 +73,15 @@ class FleetConfig(StrictModel):
             raise ValueError("host IDs must be unique")
         return hosts
 
-    @field_validator("deployments")
+    @field_validator("deployment_targets")
     @classmethod
-    def validate_unique_deployments(
-        cls, deployments: list[RemoteDeploymentSettings]
-    ) -> list[RemoteDeploymentSettings]:
-        deployment_ids = [deployment.id for deployment in deployments]
-        if len(deployment_ids) != len(set(deployment_ids)):
-            raise ValueError("deployment IDs must be unique")
-        return deployments
+    def validate_unique_deployment_targets(
+        cls, targets: list[RemoteDeploymentTarget]
+    ) -> list[RemoteDeploymentTarget]:
+        target_ids = [target.id for target in targets]
+        if len(target_ids) != len(set(target_ids)):
+            raise ValueError("deployment target IDs must be unique")
+        return targets
 
 
 class FleetHostSnapshot(StrictModel):

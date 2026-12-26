@@ -56,11 +56,16 @@ server process can be verified on both machines.
 The **Remote deployment** page can also configure SSH access and deploy,
 start, stop, or check remote collectors. For security, keep the control API
 bound to loopback and open the UI on the control host; management endpoints
-are not exposed to remote clients. The control-host user needs OpenSSH and
-key-based access with a pre-approved host key. Remote targets need no
+are not exposed to remote clients. The control-host user needs OpenSSH and either
+key-based access or per-operation SSH password entry, plus a pre-approved host key.
+Remote targets need no
 dependency installation or internet access. See
 [UI-managed SSH deployment](services/collector-api/README.md#ui-managed-ssh-deployment)
 for prerequisites, TLS/Bearer settings, and deployment details.
+
+For the full Traditional Chinese operating guide, screenshots, setting reference,
+and a production multi-host example, see
+[docs/zh-TW/使用手冊.md](docs/zh-TW/使用手冊.md).
 
 ## Run tests
 

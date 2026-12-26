@@ -12,6 +12,11 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_ope
 from pydantic import ValidationError
 
 from app.collector.topology import build_topology
+from app.model.deployment import (
+    LegacyRemoteDeploymentSettings,
+    RemoteApiDefaults,
+    RemoteDeploymentTarget,
+)
 from app.model.fleet import (
     FleetConfig,
     FleetHostSnapshot,
@@ -39,6 +44,46 @@ class FleetConfigurationError(ValueError):
     pass
 
 
+def _migrate_legacy_deployments(payload: object) -> object:
+    if not isinstance(payload, dict) or "deployments" not in payload:
+        return payload
+    legacy_items = payload.pop("deployments")
+    if not isinstance(legacy_items, list):
+        raise FleetConfigurationError("Legacy deployments setting must be a list")
+    legacy = [
+        LegacyRemoteDeploymentSettings.model_validate(item) for item in legacy_items
+    ]
+    if legacy:
+        first = legacy[0]
+        payload["apiDefaults"] = RemoteApiDefaults(
+            bind_host=first.bind_host,
+            service_port=first.service_port,
+            tls_enabled=first.tls_enabled,
+            tls_cert_path=first.tls_cert_path,
+            tls_key_path=first.tls_key_path,
+            ca_file=first.ca_file,
+            bearer_enabled=first.bearer_enabled,
+            allow_insecure_remote=first.allow_insecure_remote,
+        ).model_dump(mode="json", by_alias=True)
+        payload["deploymentTargets"] = [
+            RemoteDeploymentTarget(
+                id=item.id,
+                name=item.name,
+                ssh_host=item.ssh_host,
+                ssh_port=item.ssh_port,
+                ssh_user=item.ssh_user,
+                service_host=item.service_host,
+                install_dir=item.install_dir,
+                auth_method="key",
+            ).model_dump(mode="json", by_alias=True)
+            for item in legacy
+        ]
+    else:
+        payload.setdefault("apiDefaults", None)
+        payload.setdefault("deploymentTargets", [])
+    return payload
+
+
 def _config_path() -> tuple[Path, bool]:
     configured_path = os.environ.get("SYSMAP_HOSTS_FILE")
     if configured_path:
@@ -53,7 +98,8 @@ def load_fleet_config(*, allow_missing: bool = False) -> FleetConfig:
             raise FleetConfigurationError(f"Configured hosts file does not exist: {path}")
         return FleetConfig()
     try:
-        config = FleetConfig.model_validate_json(path.read_bytes())
+        payload = json.loads(path.read_bytes())
+        config = FleetConfig.model_validate(_migrate_legacy_deployments(payload))
     except ValidationError as exc:
         raise FleetConfigurationError(
             f"Fleet configuration at {path} is invalid ({exc.error_count()} validation errors)"
@@ -83,9 +129,14 @@ def save_fleet_config(config: FleetConfig) -> None:
             }
             for peer in config.hosts
         ],
-        "deployments": [
-            deployment.model_dump(mode="json", by_alias=True)
-            for deployment in config.deployments
+        "apiDefaults": (
+            config.api_defaults.model_dump(mode="json", by_alias=True)
+            if config.api_defaults is not None
+            else None
+        ),
+        "deploymentTargets": [
+            target.model_dump(mode="json", by_alias=True)
+            for target in config.deployment_targets
         ],
     }
     temporary_path: Path | None = None

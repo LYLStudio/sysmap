@@ -12,8 +12,10 @@ import type {
   SnapshotNode,
   SnapshotProcess,
   SnapshotRecord,
+  RemoteApiDefaults,
+  RemoteDeploymentConfiguration,
   RemoteDeploymentResult,
-  RemoteDeploymentSettings,
+  RemoteDeploymentTarget,
   Topology,
   TopologySnapshot,
 } from '../types/topology';
@@ -229,7 +231,7 @@ function parseFleetNetworkLink(value: unknown): FleetNetworkLink {
   };
 }
 
-function parseFleetTopology(value: unknown): FleetTopology {
+export function parseFleetTopology(value: unknown): FleetTopology {
   if (!isObject(value) || !Array.isArray(value.hosts) || !Array.isArray(value.networkLinks)) {
     throw new Error('The collector returned an invalid fleet topology.');
   }
@@ -239,18 +241,11 @@ function parseFleetTopology(value: unknown): FleetTopology {
   };
 }
 
-function parseRemoteDeployment(value: unknown): RemoteDeploymentSettings {
+function parseRemoteApiDefaults(value: unknown): RemoteApiDefaults {
   if (
     !isObject(value)
-    || typeof value.id !== 'string'
-    || typeof value.name !== 'string'
-    || typeof value.sshHost !== 'string'
-    || typeof value.sshPort !== 'number'
-    || typeof value.sshUser !== 'string'
     || typeof value.bindHost !== 'string'
-    || typeof value.serviceHost !== 'string'
     || typeof value.servicePort !== 'number'
-    || typeof value.installDir !== 'string'
     || typeof value.tlsEnabled !== 'boolean'
     || !isNullableString(value.tlsCertPath)
     || !isNullableString(value.tlsKeyPath)
@@ -258,7 +253,33 @@ function parseRemoteDeployment(value: unknown): RemoteDeploymentSettings {
     || typeof value.bearerEnabled !== 'boolean'
     || typeof value.allowInsecureRemote !== 'boolean'
   ) {
-    throw new Error('The collector returned invalid remote deployment settings.');
+    throw new Error('The collector returned invalid remote API defaults.');
+  }
+  return {
+    bindHost: value.bindHost,
+    servicePort: value.servicePort,
+    tlsEnabled: value.tlsEnabled,
+    tlsCertPath: value.tlsCertPath,
+    tlsKeyPath: value.tlsKeyPath,
+    caFile: value.caFile,
+    bearerEnabled: value.bearerEnabled,
+    allowInsecureRemote: value.allowInsecureRemote,
+  };
+}
+
+function parseRemoteDeploymentTarget(value: unknown): RemoteDeploymentTarget {
+  if (
+    !isObject(value)
+    || typeof value.id !== 'string'
+    || typeof value.name !== 'string'
+    || typeof value.sshHost !== 'string'
+    || typeof value.sshPort !== 'number'
+    || typeof value.sshUser !== 'string'
+    || typeof value.serviceHost !== 'string'
+    || typeof value.installDir !== 'string'
+    || (value.authMethod !== 'key' && value.authMethod !== 'password')
+  ) {
+    throw new Error('The collector returned invalid remote deployment target settings.');
   }
   return {
     id: value.id,
@@ -266,16 +287,21 @@ function parseRemoteDeployment(value: unknown): RemoteDeploymentSettings {
     sshHost: value.sshHost,
     sshPort: value.sshPort,
     sshUser: value.sshUser,
-    bindHost: value.bindHost,
     serviceHost: value.serviceHost,
-    servicePort: value.servicePort,
     installDir: value.installDir,
-    tlsEnabled: value.tlsEnabled,
-    tlsCertPath: value.tlsCertPath,
-    tlsKeyPath: value.tlsKeyPath,
-    caFile: value.caFile,
-    bearerEnabled: value.bearerEnabled,
-    allowInsecureRemote: value.allowInsecureRemote,
+    authMethod: value.authMethod,
+  };
+}
+
+function parseRemoteDeploymentConfiguration(value: unknown): RemoteDeploymentConfiguration {
+  if (!isObject(value) || !Array.isArray(value.targets)) {
+    throw new Error('The collector returned an invalid remote deployment configuration.');
+  }
+  return {
+    apiDefaults: value.apiDefaults === null
+      ? null
+      : parseRemoteApiDefaults(value.apiDefaults),
+    targets: value.targets.map(parseRemoteDeploymentTarget),
   };
 }
 
@@ -298,6 +324,22 @@ function parseRemoteDeploymentResult(value: unknown): RemoteDeploymentResult {
     state: value.state,
     message: value.message,
   };
+}
+
+function deploymentHeaders(password?: string): HeadersInit {
+  const headers: Record<string, string> = {
+    'X-SysMap-Deployment-Action': '1',
+  };
+  if (password !== undefined) {
+    const bytes = new TextEncoder().encode(password);
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    headers['X-SysMap-SSH-Password'] = btoa(binary)
+      .replaceAll('+', '-')
+      .replaceAll('/', '_')
+      .replace(/=+$/, '');
+  }
+  return headers;
 }
 
 function toProcessRecord(process: SnapshotProcess): ProcessRecord {
@@ -450,56 +492,72 @@ export const liveClient: ApiClient = {
   async getFleetTopology() {
     return parseFleetTopology(await request('/fleet/topology'));
   },
-  async listRemoteDeployments() {
-    const value = await request('/deployments');
-    if (!isObject(value) || !Array.isArray(value.deployments)) {
-      throw new Error('The collector returned an invalid remote deployment list.');
-    }
-    return value.deployments.map(parseRemoteDeployment);
+  async getRemoteDeploymentConfiguration() {
+    return parseRemoteDeploymentConfiguration(await request('/deployments'));
   },
-  async saveRemoteDeployment(settings) {
-    return parseRemoteDeployment(await request(`/deployments/${encodeURIComponent(settings.id)}`, {
+  async saveRemoteApiDefaults(defaults) {
+    return parseRemoteApiDefaults(await request('/deployments/api-defaults', {
       method: 'PUT',
       headers: {
+        ...deploymentHeaders(),
         'Content-Type': 'application/json',
-        'X-SysMap-Deployment-Action': '1',
       },
-      body: JSON.stringify(settings),
+      body: JSON.stringify(defaults),
     }));
   },
-  async deployRemoteHost(hostId, archive) {
+  async saveRemoteDeploymentTarget(target) {
+    return parseRemoteDeploymentTarget(await request(
+      `/deployments/targets/${encodeURIComponent(target.id)}`,
+      {
+        method: 'PUT',
+        headers: {
+          ...deploymentHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(target),
+      },
+    ));
+  },
+  async deleteRemoteDeploymentTarget(hostId) {
+    await request(`/deployments/targets/${encodeURIComponent(hostId)}`, {
+      method: 'DELETE',
+      headers: deploymentHeaders(),
+    });
+  },
+  async deployRemoteHost(hostId, archive, password) {
     return parseRemoteDeploymentResult(await request(
       `/deployments/${encodeURIComponent(hostId)}/deploy`,
       {
         method: 'POST',
         headers: {
+          ...deploymentHeaders(password),
           'Content-Type': 'application/gzip',
-          'X-SysMap-Deployment-Action': '1',
         },
         body: archive,
       },
     ));
   },
-  async getRemoteDeploymentStatus(hostId) {
+  async getRemoteDeploymentStatus(hostId, password) {
     return parseRemoteDeploymentResult(await request(
       `/deployments/${encodeURIComponent(hostId)}/status`,
+      { headers: deploymentHeaders(password) },
     ));
   },
-  async startRemoteDeployment(hostId) {
+  async startRemoteDeployment(hostId, password) {
     return parseRemoteDeploymentResult(await request(
       `/deployments/${encodeURIComponent(hostId)}/start`,
       {
         method: 'POST',
-        headers: { 'X-SysMap-Deployment-Action': '1' },
+        headers: deploymentHeaders(password),
       },
     ));
   },
-  async stopRemoteDeployment(hostId) {
+  async stopRemoteDeployment(hostId, password) {
     return parseRemoteDeploymentResult(await request(
       `/deployments/${encodeURIComponent(hostId)}/stop`,
       {
         method: 'POST',
-        headers: { 'X-SysMap-Deployment-Action': '1' },
+        headers: deploymentHeaders(password),
       },
     ));
   },

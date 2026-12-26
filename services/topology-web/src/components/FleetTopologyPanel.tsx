@@ -35,6 +35,17 @@ function FleetConnection({ link, hosts }: {
 
 export function FleetTopologyPanel({ fleet }: { fleet: FleetTopology }): React.ReactNode {
   const hosts = new Map(fleet.hosts.map((host) => [host.id, host]));
+  const linkedProcesses = new Map<string, Set<number>>();
+  for (const link of fleet.networkLinks) {
+    linkedProcesses.set(
+      link.sourceHostId,
+      new Set([...(linkedProcesses.get(link.sourceHostId) ?? []), link.sourcePid]),
+    );
+    linkedProcesses.set(
+      link.targetHostId,
+      new Set([...(linkedProcesses.get(link.targetHostId) ?? []), link.targetPid]),
+    );
+  }
   const onlineCount = fleet.hosts.filter((host) => host.status === 'online').length;
   const remoteHosts = fleet.hosts.filter((host) => host.id !== 'local');
 
@@ -56,7 +67,21 @@ export function FleetTopologyPanel({ fleet }: { fleet: FleetTopology }): React.R
             </div>
             <code>{host.host}</code>
             {host.status === 'online' && host.topology
-              ? <span>{host.topology.nodes.filter((node) => node.type === 'process').length} processes</span>
+              ? (
+                <>
+                  <span>
+                    {host.topology.nodes.filter((node) => node.type === 'process').length} processes
+                    {' · '}{host.topology.edges.filter((edge) => edge.type !== 'owns').length} local process links
+                  </span>
+                  {(linkedProcesses.get(host.id)?.size ?? 0) > 0 && (
+                    <ul className="fleet-host__processes" aria-label={`${host.name} processes in cross-host connections`}>
+                      {[...(linkedProcesses.get(host.id) ?? [])].map((pid) => (
+                        <li key={pid}><strong>{processName(host, pid)}</strong><span>PID {pid}</span></li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )
               : <p role="status">{host.error ?? 'Host did not return topology data.'}</p>}
           </article>
         ))}

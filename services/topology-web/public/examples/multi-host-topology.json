@@ -1,0 +1,273 @@
+{
+  "hosts": [
+    {
+      "id": "web-01",
+      "name": "Web frontend",
+      "host": "web-01.prod.example",
+      "status": "online",
+      "topology": {
+        "host": "web-01",
+        "capturedAt": "2026-10-15T08:30:00Z",
+        "nodes": [
+          {
+            "id": "process:2210",
+            "type": "process",
+            "label": "nginx",
+            "process": {
+              "pid": 2210,
+              "parentPid": null,
+              "name": "nginx",
+              "executable": "/usr/sbin/nginx",
+              "uid": 0,
+              "username": "root",
+              "state": "S"
+            },
+            "endpoint": null
+          },
+          {
+            "id": "process:2212",
+            "type": "process",
+            "label": "web-api",
+            "process": {
+              "pid": 2212,
+              "parentPid": 2210,
+              "name": "web-api",
+              "executable": "/opt/example/web-api",
+              "uid": 1101,
+              "username": "sysmap",
+              "state": "S"
+            },
+            "endpoint": null
+          },
+          {
+            "id": "endpoint:tcp:web-api:client-api",
+            "type": "endpoint",
+            "label": "tcp 10.40.1.11:52144",
+            "process": null,
+            "endpoint": {
+              "id": "endpoint:tcp:web-api:client-api",
+              "protocol": "tcp",
+              "localAddress": "10.40.1.11",
+              "localPort": 52144,
+              "remoteAddress": "10.40.2.21",
+              "remotePort": 8443,
+              "state": "ESTABLISHED",
+              "pid": 2212
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "parent:2210:2212",
+            "source": "process:2210",
+            "target": "process:2212",
+            "type": "parent"
+          },
+          {
+            "id": "owns:2212:client-api",
+            "source": "process:2212",
+            "target": "endpoint:tcp:web-api:client-api",
+            "type": "owns"
+          }
+        ]
+      },
+      "error": null
+    },
+    {
+      "id": "api-01",
+      "name": "Application API",
+      "host": "api-01.prod.example",
+      "status": "online",
+      "topology": {
+        "host": "api-01",
+        "capturedAt": "2026-10-15T08:30:00Z",
+        "nodes": [
+          {
+            "id": "process:3400",
+            "type": "process",
+            "label": "api-service",
+            "process": {
+              "pid": 3400,
+              "parentPid": null,
+              "name": "api-service",
+              "executable": "/opt/example/api-service",
+              "uid": 1201,
+              "username": "sysmap",
+              "state": "S"
+            },
+            "endpoint": null
+          },
+          {
+            "id": "process:3402",
+            "type": "process",
+            "label": "inventory-worker",
+            "process": {
+              "pid": 3402,
+              "parentPid": 3400,
+              "name": "inventory-worker",
+              "executable": "/opt/example/inventory-worker",
+              "uid": 1201,
+              "username": "sysmap",
+              "state": "S"
+            },
+            "endpoint": null
+          },
+          {
+            "id": "endpoint:tcp:api:accepted-web",
+            "type": "endpoint",
+            "label": "tcp 10.40.2.21:8443",
+            "process": null,
+            "endpoint": {
+              "id": "endpoint:tcp:api:accepted-web",
+              "protocol": "tcp",
+              "localAddress": "10.40.2.21",
+              "localPort": 8443,
+              "remoteAddress": "10.40.1.11",
+              "remotePort": 52144,
+              "state": "ESTABLISHED",
+              "pid": 3400
+            }
+          },
+          {
+            "id": "endpoint:tcp:api:db-client",
+            "type": "endpoint",
+            "label": "tcp 10.40.2.21:52300",
+            "process": null,
+            "endpoint": {
+              "id": "endpoint:tcp:api:db-client",
+              "protocol": "tcp",
+              "localAddress": "10.40.2.21",
+              "localPort": 52300,
+              "remoteAddress": "10.40.3.31",
+              "remotePort": 5432,
+              "state": "ESTABLISHED",
+              "pid": 3402
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "parent:3400:3402",
+            "source": "process:3400",
+            "target": "process:3402",
+            "type": "parent"
+          },
+          {
+            "id": "owns:3400:accepted-web",
+            "source": "process:3400",
+            "target": "endpoint:tcp:api:accepted-web",
+            "type": "owns"
+          },
+          {
+            "id": "owns:3402:db-client",
+            "source": "process:3402",
+            "target": "endpoint:tcp:api:db-client",
+            "type": "owns"
+          }
+        ]
+      },
+      "error": null
+    },
+    {
+      "id": "db-01",
+      "name": "Database",
+      "host": "db-01.prod.example",
+      "status": "online",
+      "topology": {
+        "host": "db-01",
+        "capturedAt": "2026-10-15T08:30:00Z",
+        "nodes": [
+          {
+            "id": "process:4610",
+            "type": "process",
+            "label": "postgres",
+            "process": {
+              "pid": 4610,
+              "parentPid": null,
+              "name": "postgres",
+              "executable": "/usr/lib/postgresql/17/bin/postgres",
+              "uid": 1301,
+              "username": "postgres",
+              "state": "S"
+            },
+            "endpoint": null
+          },
+          {
+            "id": "process:4612",
+            "type": "process",
+            "label": "postgres worker",
+            "process": {
+              "pid": 4612,
+              "parentPid": 4610,
+              "name": "postgres worker",
+              "executable": "/usr/lib/postgresql/17/bin/postgres",
+              "uid": 1301,
+              "username": "postgres",
+              "state": "S"
+            },
+            "endpoint": null
+          },
+          {
+            "id": "endpoint:tcp:db:accepted-api",
+            "type": "endpoint",
+            "label": "tcp 10.40.3.31:5432",
+            "process": null,
+            "endpoint": {
+              "id": "endpoint:tcp:db:accepted-api",
+              "protocol": "tcp",
+              "localAddress": "10.40.3.31",
+              "localPort": 5432,
+              "remoteAddress": "10.40.2.21",
+              "remotePort": 52300,
+              "state": "ESTABLISHED",
+              "pid": 4612
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "parent:4610:4612",
+            "source": "process:4610",
+            "target": "process:4612",
+            "type": "parent"
+          },
+          {
+            "id": "owns:4612:accepted-api",
+            "source": "process:4612",
+            "target": "endpoint:tcp:db:accepted-api",
+            "type": "owns"
+          }
+        ]
+      },
+      "error": null
+    }
+  ],
+  "networkLinks": [
+    {
+      "id": "fleet-network:web-01:api-01",
+      "sourceHostId": "web-01",
+      "sourceHost": "Web frontend",
+      "sourcePid": 2212,
+      "sourceEndpointId": "endpoint:tcp:web-api:client-api",
+      "sourceAddress": "10.40.1.11:52144",
+      "targetHostId": "api-01",
+      "targetHost": "Application API",
+      "targetPid": 3400,
+      "targetEndpointId": "endpoint:tcp:api:accepted-web",
+      "targetAddress": "10.40.2.21:8443"
+    },
+    {
+      "id": "fleet-network:api-01:db-01",
+      "sourceHostId": "api-01",
+      "sourceHost": "Application API",
+      "sourcePid": 3402,
+      "sourceEndpointId": "endpoint:tcp:api:db-client",
+      "sourceAddress": "10.40.2.21:52300",
+      "targetHostId": "db-01",
+      "targetHost": "Database",
+      "targetPid": 4612,
+      "targetEndpointId": "endpoint:tcp:db:accepted-api",
+      "targetAddress": "10.40.3.31:5432"
+    }
+  ]
+}

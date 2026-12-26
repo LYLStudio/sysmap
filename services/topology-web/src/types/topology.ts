@@ -108,22 +108,31 @@ export interface FleetTopology {
   networkLinks: FleetNetworkLink[];
 }
 
-export interface RemoteDeploymentSettings {
-  id: string;
-  name: string;
-  sshHost: string;
-  sshPort: number;
-  sshUser: string;
+export interface RemoteApiDefaults {
   bindHost: string;
-  serviceHost: string;
   servicePort: number;
-  installDir: string;
   tlsEnabled: boolean;
   tlsCertPath: string | null;
   tlsKeyPath: string | null;
   caFile: string | null;
   bearerEnabled: boolean;
   allowInsecureRemote: boolean;
+}
+
+export interface RemoteDeploymentTarget {
+  id: string;
+  name: string;
+  sshHost: string;
+  sshPort: number;
+  sshUser: string;
+  serviceHost: string;
+  installDir: string;
+  authMethod: 'key' | 'password';
+}
+
+export interface RemoteDeploymentConfiguration {
+  apiDefaults: RemoteApiDefaults | null;
+  targets: RemoteDeploymentTarget[];
 }
 
 export interface RemoteDeploymentResult {

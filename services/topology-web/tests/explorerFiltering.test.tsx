@@ -7,8 +7,9 @@ import { ExplorerPage } from '../src/pages/ExplorerPage';
 vi.mock('../src/api', () => ({
   api: {
     getFleetTopology: vi.fn(),
-    listRemoteDeployments: vi.fn(),
-    saveRemoteDeployment: vi.fn(),
+    getRemoteDeploymentConfiguration: vi.fn(),
+    saveRemoteApiDefaults: vi.fn(),
+    saveRemoteDeploymentTarget: vi.fn(),
     deployRemoteHost: vi.fn(),
     getRemoteDeploymentStatus: vi.fn(),
     startRemoteDeployment: vi.fn(),
@@ -250,5 +251,87 @@ describe('Explorer filters', () => {
     expect(within(connections).getAllByText('PID 44')).toHaveLength(2);
     expect(within(connections).getByText('10.0.0.1:50000')).toBeInTheDocument();
     expect(within(connections).getByText('10.0.0.2:5432')).toBeInTheDocument();
+  });
+
+  it('imports a multi-host topology JSON and shows host-scoped process connections', async () => {
+    const process = (pid: number, name: string) => ({
+      id: `process:${pid}`,
+      type: 'process' as const,
+      label: name,
+      process: {
+        pid,
+        parentPid: null,
+        name,
+        executable: `/usr/bin/${name}`,
+        uid: 1000,
+        username: 'sysmap',
+        state: 'S',
+      },
+      endpoint: null,
+    });
+    const imported = {
+      hosts: [
+        {
+          id: 'web',
+          name: 'Web host',
+          host: 'web-01',
+          status: 'online',
+          topology: {
+            host: 'web-01',
+            capturedAt: '2026-10-15T08:30:00Z',
+            nodes: [process(20, 'web-api')],
+            edges: [],
+          },
+          error: null,
+        },
+        {
+          id: 'api',
+          name: 'API host',
+          host: 'api-01',
+          status: 'online',
+          topology: {
+            host: 'api-01',
+            capturedAt: '2026-10-15T08:30:00Z',
+            nodes: [process(20, 'api-service')],
+            edges: [],
+          },
+          error: null,
+        },
+      ],
+      networkLinks: [{
+        id: 'web-to-api',
+        sourceHostId: 'web',
+        sourceHost: 'Web host',
+        sourcePid: 20,
+        sourceEndpointId: 'web-client',
+        sourceAddress: '10.0.1.10:50000',
+        targetHostId: 'api',
+        targetHost: 'API host',
+        targetPid: 20,
+        targetEndpointId: 'api-server',
+        targetAddress: '10.0.2.10:8443',
+      }],
+    };
+    render(<ExplorerPage />);
+    const file = new File([JSON.stringify(imported)], 'fleet-example.json', {
+      type: 'application/json',
+    });
+    Object.defineProperty(file, 'text', {
+      value: vi.fn().mockResolvedValue(JSON.stringify(imported)),
+    });
+
+    fireEvent.change(screen.getByLabelText('Import multi-host topology JSON'), {
+      target: { files: [file] },
+    });
+
+    const connections = await screen.findByRole('list', {
+      name: 'Verified client to server process connections',
+    });
+    expect(screen.getByText(/Showing imported multi-host topology: fleet-example.json/))
+      .toBeInTheDocument();
+    expect(screen.getAllByText('web-api')).toHaveLength(2);
+    expect(screen.getAllByText('api-service')).toHaveLength(2);
+    expect(within(connections).getByText('10.0.1.10:50000')).toBeInTheDocument();
+    expect(within(connections).getByText('10.0.2.10:8443')).toBeInTheDocument();
   });
 });

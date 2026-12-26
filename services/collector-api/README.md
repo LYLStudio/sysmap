@@ -87,19 +87,23 @@ trusted local desktop session); remote users are not given access to these
 management operations.
 
 Before deploying, the ordinary user running SysMap on the control host needs
-OpenSSH `ssh` and `scp`, key-based SSH access to each target, and a verified
-target host key in that user's `known_hosts`. SSH runs in BatchMode with strict
-host-key checking; the UI does not store SSH passwords. The target must be
-Linux, match the bundle architecture, and have `tar`, `readlink`, `nohup`, and
-`/proc`. Choose a writable absolute install directory owned by the SSH user.
+OpenSSH `ssh` and `scp`, SSH access to each target, and a verified target host
+key in that user's `known_hosts`. SSH uses strict host-key checking. Each
+target can use SSH key/agent authentication or password authentication;
+password mode prompts for a password on each operation and never stores it in
+the target profile. The target must be Linux, match the bundle architecture,
+and have `tar`, `readlink`, `nohup`, and `/proc`. Choose a writable absolute
+install directory owned by the SSH user.
 
-Add a host profile in the UI and configure its SSH address/user, service bind
-address, service URL host/port, install directory, and API protections. For
-TLS, certificate and key paths must already exist and be readable by the
-remote user; an optional CA bundle path is read on the control host. Bearer
-tokens are generated on the control host and kept in its protected
-`hosts.json`; the token is not returned to the UI. Turning off TLS or Bearer
-authentication requires explicit acknowledgment and passes
+Save the shared API defaults in the UI, then add each host target with its SSH
+address/user, peer service address, install directory, and authentication mode.
+Shared defaults control bind/port, TLS and Bearer settings; targets contain only
+the per-machine SSH and install settings. For TLS, certificate and key paths
+must already exist and be readable by the remote user; an optional CA bundle
+path is read on the control host. Bearer tokens are generated per target on the
+control host and kept in its protected `hosts.json`; tokens are not returned
+to the UI. Turning off TLS or Bearer authentication requires explicit
+acknowledgment and passes
 `--allow-insecure-remote` to the collector. Bearer over HTTP sends topology
 credentials in cleartext, so prefer TLS plus Bearer authentication on a trusted
 network.
@@ -114,6 +118,15 @@ recorded for that profile. The target needs no Python, Node.js, Docker,
 internet access, or package installation. This workflow uses the SSH identity
 and network permissions of the unprivileged control-host user; it does not
 elevate privileges on either machine.
+
+Each SSH host/port/account combination can be configured as only one
+deployment target, regardless of its install directory. **Remove** deletes the
+target's saved SSH profile, peer token, and topology entry from the control
+host; it does not stop or uninstall the remote collector.
+
+See the [Traditional Chinese operating guide](../../docs/zh-TW/使用手冊.md) for
+screenshots, the complete UI setting reference, and a production multi-host
+collection example.
 
 ## Offline portable deployment
 
@@ -139,7 +152,8 @@ third-party resources.
 - `GET /api/fleet/topology` (local host plus explicitly configured peers)
 - `GET /api/peer/topology` (remote read-only endpoint; bearer token required unless the remote collector was explicitly configured to allow insecure access)
 - `GET /api/deployments`
-- `PUT /api/deployments/{hostId}`
+- `PUT /api/deployments/api-defaults`
+- `PUT /api/deployments/targets/{hostId}`
 - `POST /api/deployments/{hostId}/deploy` (raw `.tar.gz` body, maximum 128 MB)
 - `GET /api/deployments/{hostId}/status`
 - `POST /api/deployments/{hostId}/start`

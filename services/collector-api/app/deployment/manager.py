@@ -1,9 +1,11 @@
 import ipaddress
+import os
 import re
 import secrets
 import shlex
 import subprocess
 import tarfile
+import tempfile
 import uuid
 from pathlib import Path, PurePosixPath
 
@@ -15,8 +17,10 @@ from app.collector.fleet import (
     update_fleet_config,
 )
 from app.model.deployment import (
+    RemoteApiDefaults,
+    RemoteDeploymentConfiguration,
     RemoteDeploymentResult,
-    RemoteDeploymentSettings,
+    RemoteDeploymentTarget,
 )
 from app.model.fleet import FleetConfig, FleetPeerConfig
 
@@ -31,93 +35,255 @@ class DeploymentError(RuntimeError):
     pass
 
 
-def _fleet_peer_url(settings: RemoteDeploymentSettings) -> str:
-    scheme = "https" if settings.tls_enabled else "http"
+def _fleet_peer_url(
+    target: RemoteDeploymentTarget,
+    defaults: RemoteApiDefaults,
+) -> str:
+    scheme = "https" if defaults.tls_enabled else "http"
     try:
-        address = ipaddress.ip_address(settings.service_host)
+        address = ipaddress.ip_address(target.service_host)
     except ValueError:
-        host = settings.service_host
+        host = target.service_host
     else:
-        host = f"[{settings.service_host}]" if address.version == 6 else settings.service_host
-    return f"{scheme}://{host}:{settings.service_port}"
+        host = f"[{target.service_host}]" if address.version == 6 else target.service_host
+    return f"{scheme}://{host}:{defaults.service_port}"
 
 
-def save_deployment_settings(settings: RemoteDeploymentSettings) -> RemoteDeploymentSettings:
-    if settings.ca_file and not Path(settings.ca_file).is_file():
-        raise DeploymentError(f"CA file does not exist on this host: {settings.ca_file}")
+def _peer_for_target(
+    target: RemoteDeploymentTarget,
+    defaults: RemoteApiDefaults,
+    current: FleetPeerConfig | None,
+) -> FleetPeerConfig:
+    token = (
+        current.token
+        if defaults.bearer_enabled and current and current.token
+        else SecretStr(secrets.token_urlsafe(32))
+        if defaults.bearer_enabled
+        else None
+    )
+    return FleetPeerConfig(
+        id=target.id,
+        name=target.name,
+        url=_fleet_peer_url(target, defaults),
+        token=token,
+        tls_enabled=defaults.tls_enabled,
+        ca_file=defaults.ca_file,
+        allow_insecure_remote=defaults.allow_insecure_remote,
+    )
+
+
+def _ssh_connection_key(target: RemoteDeploymentTarget) -> tuple[str, int, str]:
+    host = target.ssh_host.rstrip(".")
+    try:
+        host = ipaddress.ip_address(host).compressed
+    except ValueError:
+        host = host.lower()
+    return host, target.ssh_port, target.ssh_user
+
+
+def save_api_defaults(defaults: RemoteApiDefaults) -> RemoteApiDefaults:
+    if defaults.ca_file and not Path(defaults.ca_file).is_file():
+        raise DeploymentError(f"CA file does not exist on this host: {defaults.ca_file}")
 
     def update(config: FleetConfig) -> FleetConfig:
-        current_peer = next((peer for peer in config.hosts if peer.id == settings.id), None)
-        token = (
-            current_peer.token
-            if settings.bearer_enabled and current_peer and current_peer.token
-            else SecretStr(secrets.token_urlsafe(32))
-            if settings.bearer_enabled
-            else None
+        peers_by_id = {peer.id: peer for peer in config.hosts}
+        deployment_ids = {target.id for target in config.deployment_targets}
+        peers = [peer for peer in config.hosts if peer.id not in deployment_ids]
+        peers.extend(
+            _peer_for_target(target, defaults, peers_by_id.get(target.id))
+            for target in config.deployment_targets
         )
-        peer = FleetPeerConfig(
-            id=settings.id,
-            name=settings.name,
-            url=_fleet_peer_url(settings),
-            token=token,
-            tls_enabled=settings.tls_enabled,
-            ca_file=settings.ca_file,
-            allow_insecure_remote=settings.allow_insecure_remote,
-        )
-        peers = [item for item in config.hosts if item.id != settings.id]
-        peers.append(peer)
-        deployments = [item for item in config.deployments if item.id != settings.id]
-        target = (
-            settings.ssh_host.lower(),
-            settings.ssh_port,
-            settings.ssh_user,
-            settings.install_dir,
-        )
-        if any(
-            (
-                item.ssh_host.lower(),
-                item.ssh_port,
-                item.ssh_user,
-                item.install_dir,
-            )
-            == target
-            for item in deployments
-        ):
-            raise DeploymentError(
-                "Another deployment profile already uses this remote install directory"
-            )
-        deployments.append(settings)
-        if len(peers) > 64 or len(deployments) > 64:
+        if len(peers) > 64:
             raise DeploymentError("At most 64 remote hosts can be configured")
-        return FleetConfig(hosts=peers, deployments=deployments)
+        return FleetConfig(
+            hosts=peers,
+            api_defaults=defaults,
+            deployment_targets=config.deployment_targets,
+        )
 
     try:
         update_fleet_config(update)
     except FleetConfigurationError as exc:
         raise DeploymentError(str(exc)) from exc
-    return settings
+    return defaults
 
 
-def list_deployments() -> list[RemoteDeploymentSettings]:
+def save_deployment_target(target: RemoteDeploymentTarget) -> RemoteDeploymentTarget:
+    def update(config: FleetConfig) -> FleetConfig:
+        defaults = config.api_defaults
+        if defaults is None:
+            raise DeploymentError("Save the remote API defaults before adding a target")
+        current_peer = next((peer for peer in config.hosts if peer.id == target.id), None)
+        target_key = _ssh_connection_key(target)
+        if any(
+            _ssh_connection_key(item) == target_key
+            for item in config.deployment_targets
+            if item.id != target.id
+        ):
+            raise DeploymentError(
+                "Another deployment target already uses this SSH connection "
+                "(host, port, and account)"
+            )
+        targets = [item for item in config.deployment_targets if item.id != target.id]
+        targets.append(target)
+        peers = [peer for peer in config.hosts if peer.id != target.id]
+        peers.append(_peer_for_target(target, defaults, current_peer))
+        if len(peers) > 64 or len(targets) > 64:
+            raise DeploymentError("At most 64 remote hosts can be configured")
+        return FleetConfig(
+            hosts=peers,
+            api_defaults=defaults,
+            deployment_targets=targets,
+        )
+
+    try:
+        update_fleet_config(update)
+    except FleetConfigurationError as exc:
+        raise DeploymentError(str(exc)) from exc
+    return target
+
+
+def delete_deployment_target(host_id: str) -> None:
+    def update(config: FleetConfig) -> FleetConfig:
+        targets = [item for item in config.deployment_targets if item.id != host_id]
+        if len(targets) == len(config.deployment_targets):
+            raise KeyError(host_id)
+        return FleetConfig(
+            hosts=[peer for peer in config.hosts if peer.id != host_id],
+            api_defaults=config.api_defaults,
+            deployment_targets=targets,
+        )
+
+    try:
+        update_fleet_config(update)
+    except FleetConfigurationError as exc:
+        raise DeploymentError(str(exc)) from exc
+
+
+def get_deployment_configuration() -> RemoteDeploymentConfiguration:
     try:
         config = load_fleet_config(allow_missing=True)
     except FleetConfigurationError as exc:
         raise DeploymentError(str(exc)) from exc
-    return config.deployments
+    return RemoteDeploymentConfiguration(
+        api_defaults=config.api_defaults,
+        targets=config.deployment_targets,
+    )
 
 
-def get_deployment(host_id: str) -> tuple[RemoteDeploymentSettings, FleetPeerConfig]:
+def get_deployment(
+    host_id: str,
+) -> tuple[RemoteDeploymentTarget, RemoteApiDefaults, FleetPeerConfig]:
     try:
         config = load_fleet_config()
     except FleetConfigurationError as exc:
         raise DeploymentError(str(exc)) from exc
-    settings = next((item for item in config.deployments if item.id == host_id), None)
-    if settings is not None:
-        peer = next((item for item in config.hosts if item.id == host_id), None)
-        if peer is None:
-            raise DeploymentError("The peer collection settings are missing for this deployment")
-        return settings, peer
-    raise KeyError(host_id)
+    target = next((item for item in config.deployment_targets if item.id == host_id), None)
+    if target is None:
+        raise KeyError(host_id)
+    if config.api_defaults is None:
+        raise DeploymentError("Remote API defaults are not configured")
+    peer = next((item for item in config.hosts if item.id == host_id), None)
+    if peer is None:
+        raise DeploymentError("The peer collection settings are missing for this target")
+    return target, config.api_defaults, peer
+
+
+def _validate_password_mode(
+    target: RemoteDeploymentTarget,
+    password: str | None,
+) -> None:
+    if target.auth_method == "password" and not password:
+        raise DeploymentError("Enter the SSH password for this operation")
+    if target.auth_method == "key" and password is not None:
+        raise DeploymentError("A password was supplied for a key-authenticated target")
+    if password is not None and (
+        len(password.encode("utf-8")) > 512
+        or any(character in password for character in "\x00\r\n")
+    ):
+        raise DeploymentError("SSH password must be at most 512 UTF-8 bytes and one line")
+
+
+def _run_ssh(
+    command: list[str],
+    *,
+    input_text: str | None = None,
+    password: str | None,
+    timeout: int,
+    action: str,
+) -> subprocess.CompletedProcess[str]:
+    if password is None:
+        try:
+            return subprocess.run(
+                command,
+                input=input_text,
+                text=True,
+                capture_output=True,
+                timeout=timeout,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            raise DeploymentError("OpenSSH client is unavailable on the control host") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise DeploymentError(f"SSH {action} timed out") from exc
+        except OSError as exc:
+            raise DeploymentError(f"Could not run SSH {action}: {exc}") from exc
+
+    helper_directory: str | None = None
+    try:
+        helper_directory = tempfile.mkdtemp(prefix="sysmap-ssh-askpass-")
+        password_file = Path(helper_directory) / "password"
+        password_fd = os.open(password_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            payload = ((password + "\n") * 3).encode("utf-8")
+            offset = 0
+            while offset < len(payload):
+                offset += os.write(password_fd, payload[offset:])
+        finally:
+            os.close(password_fd)
+        helper = Path(helper_directory) / "askpass"
+        helper.write_text(
+            "#!/bin/sh\n"
+            f"IFS= read -r answer < {shlex.quote(str(password_file))}\n"
+            "printf '%s\\n' \"$answer\"\n",
+            encoding="utf-8",
+        )
+        helper.chmod(0o700)
+
+        environment = os.environ.copy()
+        environment["SSH_ASKPASS"] = str(helper)
+        environment["SSH_ASKPASS_REQUIRE"] = "force"
+        environment.setdefault("DISPLAY", ":sysmap")
+        try:
+            return subprocess.run(
+                command,
+                input=input_text,
+                text=True,
+                capture_output=True,
+                timeout=timeout,
+                check=False,
+                env=environment,
+            )
+        except FileNotFoundError as exc:
+            raise DeploymentError("OpenSSH client is unavailable on the control host") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise DeploymentError(f"SSH {action} timed out") from exc
+        except OSError as exc:
+            raise DeploymentError(f"Could not run SSH {action}: {exc}") from exc
+    except OSError as exc:
+        raise DeploymentError(f"Could not prepare SSH password authentication: {exc}") from exc
+    finally:
+        if helper_directory is not None:
+            Path(helper_directory, "askpass").unlink(missing_ok=True)
+            Path(helper_directory, "password").unlink(missing_ok=True)
+            Path(helper_directory).rmdir()
+
+
+def _redact(message: str, *secrets_to_redact: str) -> str:
+    for secret in secrets_to_redact:
+        if secret:
+            message = message.replace(secret, "[redacted]")
+    return message
 
 
 def _host_argument(host: str, *, scp: bool = False) -> str:
@@ -130,47 +296,60 @@ def _host_argument(host: str, *, scp: bool = False) -> str:
     return host
 
 
-def _remote_name(settings: RemoteDeploymentSettings) -> str:
-    return f"{settings.ssh_user}@{_host_argument(settings.ssh_host)}"
+def _remote_name(target: RemoteDeploymentTarget) -> str:
+    return f"{target.ssh_user}@{_host_argument(target.ssh_host)}"
 
 
-def _ssh_options(settings: RemoteDeploymentSettings) -> list[str]:
-    return [
+def _ssh_options(target: RemoteDeploymentTarget, password_auth: bool = False) -> list[str]:
+    options = [
         "-p",
-        str(settings.ssh_port),
-        "-oBatchMode=yes",
+        str(target.ssh_port),
         "-oStrictHostKeyChecking=yes",
         "-oConnectTimeout=10",
         "-oServerAliveInterval=15",
         "-oServerAliveCountMax=2",
     ]
+    if password_auth:
+        options.extend(
+            [
+                "-oBatchMode=no",
+                "-oPubkeyAuthentication=no",
+                "-oPreferredAuthentications=password,keyboard-interactive",
+            ]
+        )
+    else:
+        options.append("-oBatchMode=yes")
+    return options
 
 
 def _run_remote(
-    settings: RemoteDeploymentSettings,
+    target: RemoteDeploymentTarget,
+    defaults: RemoteApiDefaults,
     action: str,
     *,
     bundle_name: str = "",
     archive_path: str = "",
     release_id: str = "",
     token: str = "",
+    ssh_password: str | None = None,
     timeout: int = REMOTE_SCRIPT_TIMEOUT,
 ) -> str:
+    _validate_password_mode(target, ssh_password)
     values = {
         "ACTION": action,
-        "HOST_ID": settings.id,
-        "INSTALL_DIR": settings.install_dir,
+        "HOST_ID": target.id,
+        "INSTALL_DIR": target.install_dir,
         "BUNDLE_NAME": bundle_name,
         "ARCHIVE_PATH": archive_path,
         "RELEASE_ID": release_id,
-        "BIND_HOST": settings.bind_host,
-        "SERVICE_PORT": str(settings.service_port),
-        "TLS_ENABLED": "1" if settings.tls_enabled else "0",
-        "TLS_CERT_PATH": settings.tls_cert_path or "",
-        "TLS_KEY_PATH": settings.tls_key_path or "",
-        "BEARER_ENABLED": "1" if settings.bearer_enabled else "0",
+        "BIND_HOST": defaults.bind_host,
+        "SERVICE_PORT": str(defaults.service_port),
+        "TLS_ENABLED": "1" if defaults.tls_enabled else "0",
+        "TLS_CERT_PATH": defaults.tls_cert_path or "",
+        "TLS_KEY_PATH": defaults.tls_key_path or "",
+        "BEARER_ENABLED": "1" if defaults.bearer_enabled else "0",
         "PEER_TOKEN": token,
-        "ALLOW_INSECURE": "1" if settings.allow_insecure_remote else "0",
+        "ALLOW_INSECURE": "1" if defaults.allow_insecure_remote else "0",
     }
     assignments = "\n".join(f"{key}={shlex.quote(value)}" for key, value in values.items())
     script = f"""#!/bin/sh
@@ -306,29 +485,20 @@ esac
 """
     command = [
         "ssh",
-        *_ssh_options(settings),
-        _remote_name(settings),
+        *_ssh_options(target, ssh_password is not None),
+        _remote_name(target),
         "sh -s",
     ]
-    try:
-        completed = subprocess.run(
-            command,
-            input=script,
-            text=True,
-            capture_output=True,
-            timeout=timeout,
-            check=False,
-        )
-    except FileNotFoundError as exc:
-        raise DeploymentError("OpenSSH client is unavailable on the control host") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise DeploymentError(f"SSH {action} timed out") from exc
-    except OSError as exc:
-        raise DeploymentError(f"Could not run SSH {action}: {exc}") from exc
+    completed = _run_ssh(
+        command,
+        input_text=script,
+        password=ssh_password,
+        timeout=timeout,
+        action=action,
+    )
     if completed.returncode != 0:
         message = completed.stderr.strip() or completed.stdout.strip()
-        if token:
-            message = message.replace(token, "[redacted]")
+        message = _redact(message, token, ssh_password or "")
         raise DeploymentError(
             f"SSH {action} failed: {message[:2000] or f'exit code {completed.returncode}'}"
         )
@@ -381,57 +551,61 @@ def _validate_archive(path: Path) -> tuple[str, str]:
         raise DeploymentError(f"Could not inspect portable archive: {exc}") from exc
 
 
-def _upload_archive(path: Path, settings: RemoteDeploymentSettings, host_id: str) -> str:
-    remote_path = f"/tmp/sysmap-deploy-{host_id}.tar.gz"
-    target_host = _host_argument(settings.ssh_host, scp=True)
-    target = f"{settings.ssh_user}@{target_host}:{remote_path}"
+def _upload_archive(
+    path: Path,
+    target_settings: RemoteDeploymentTarget,
+    ssh_password: str | None,
+) -> str:
+    _validate_password_mode(target_settings, ssh_password)
+    remote_path = f"/tmp/sysmap-deploy-{target_settings.id}.tar.gz"
+    target_host = _host_argument(target_settings.ssh_host, scp=True)
+    target = f"{target_settings.ssh_user}@{target_host}:{remote_path}"
     command = [
         "scp",
         "-P",
-        str(settings.ssh_port),
-        "-oBatchMode=yes",
-        "-oStrictHostKeyChecking=yes",
-        "-oConnectTimeout=10",
+        str(target_settings.ssh_port),
+        *_ssh_options(target_settings, ssh_password is not None)[2:],
         str(path),
         target,
     ]
-    try:
-        completed = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=REMOTE_DEPLOY_TIMEOUT,
-            check=False,
-        )
-    except FileNotFoundError as exc:
-        raise DeploymentError("OpenSSH scp client is unavailable on the control host") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise DeploymentError("SCP upload timed out") from exc
-    except OSError as exc:
-        raise DeploymentError(f"Could not run SCP upload: {exc}") from exc
+    completed = _run_ssh(
+        command,
+        password=ssh_password,
+        timeout=REMOTE_DEPLOY_TIMEOUT,
+        action="SCP upload",
+    )
     if completed.returncode != 0:
         message = completed.stderr.strip() or completed.stdout.strip()
+        message = _redact(message, ssh_password or "")
         raise DeploymentError(f"SCP upload failed: {message[:2000] or completed.returncode}")
     return remote_path
 
 
-def _invoke(settings: RemoteDeploymentSettings, peer: FleetPeerConfig, action: str) -> str:
+def _invoke(
+    target: RemoteDeploymentTarget,
+    defaults: RemoteApiDefaults,
+    peer: FleetPeerConfig,
+    action: str,
+    ssh_password: str | None,
+) -> str:
     token = peer.token.get_secret_value() if peer.token else ""
     return _run_remote(
-        settings,
+        target,
+        defaults,
         action,
         token=token,
+        ssh_password=ssh_password,
     )
 
 
 def _result(
-    settings: RemoteDeploymentSettings,
+    target: RemoteDeploymentTarget,
     operation: str,
     state: str,
     message: str,
 ) -> RemoteDeploymentResult:
     return RemoteDeploymentResult(
-        host_id=settings.id,
+        host_id=target.id,
         operation=operation,
         state=state,
         message=message,
@@ -439,49 +613,68 @@ def _result(
 
 
 def deploy_archive(
-    settings: RemoteDeploymentSettings,
+    target: RemoteDeploymentTarget,
+    defaults: RemoteApiDefaults,
     peer: FleetPeerConfig,
     archive_path: Path,
+    ssh_password: str | None = None,
 ) -> RemoteDeploymentResult:
+    _validate_password_mode(target, ssh_password)
     bundle_name, architecture = _validate_archive(archive_path)
-    preflight = _run_remote(settings, "preflight").splitlines()
+    preflight = _run_remote(
+        target,
+        defaults,
+        "preflight",
+        ssh_password=ssh_password,
+    ).splitlines()
     if len(preflight) < 2 or preflight[0] != "Linux":
         raise DeploymentError("The SSH target is not a supported Linux host")
     if preflight[1] != architecture:
         raise DeploymentError(
             f"Portable archive architecture {architecture} does not match remote {preflight[1]}"
         )
-    remote_archive = _upload_archive(archive_path, settings, settings.id)
+    remote_archive = _upload_archive(archive_path, target, ssh_password)
     token = peer.token.get_secret_value() if peer.token else ""
     message = _run_remote(
-        settings,
+        target,
+        defaults,
         "deploy",
         bundle_name=bundle_name,
         archive_path=remote_archive,
         release_id=uuid.uuid4().hex[:12],
         token=token,
+        ssh_password=ssh_password,
         timeout=REMOTE_DEPLOY_TIMEOUT,
     )
-    return _result(settings, "deploy", "deployed", message or "Portable release deployed.")
+    return _result(target, "deploy", "deployed", message or "Portable release deployed.")
 
 
 def start_deployment(
-    settings: RemoteDeploymentSettings, peer: FleetPeerConfig
+    target: RemoteDeploymentTarget,
+    defaults: RemoteApiDefaults,
+    peer: FleetPeerConfig,
+    ssh_password: str | None = None,
 ) -> RemoteDeploymentResult:
-    message = _invoke(settings, peer, "start")
-    return _result(settings, "start", "running", message or "Collector started.")
+    message = _invoke(target, defaults, peer, "start", ssh_password)
+    return _result(target, "start", "running", message or "Collector started.")
 
 
 def stop_deployment(
-    settings: RemoteDeploymentSettings, peer: FleetPeerConfig
+    target: RemoteDeploymentTarget,
+    defaults: RemoteApiDefaults,
+    peer: FleetPeerConfig,
+    ssh_password: str | None = None,
 ) -> RemoteDeploymentResult:
-    message = _invoke(settings, peer, "stop")
-    return _result(settings, "stop", "stopped", message or "Collector stopped.")
+    message = _invoke(target, defaults, peer, "stop", ssh_password)
+    return _result(target, "stop", "stopped", message or "Collector stopped.")
 
 
 def deployment_status(
-    settings: RemoteDeploymentSettings, peer: FleetPeerConfig
+    target: RemoteDeploymentTarget,
+    defaults: RemoteApiDefaults,
+    peer: FleetPeerConfig,
+    ssh_password: str | None = None,
 ) -> RemoteDeploymentResult:
-    message = _invoke(settings, peer, "status")
+    message = _invoke(target, defaults, peer, "status", ssh_password)
     state = "running" if message.strip() == "running" else "stopped"
-    return _result(settings, "status", state, f"Collector is {state}.")
+    return _result(target, "status", state, f"Collector is {state}.")
