@@ -28,6 +28,7 @@ import { SectionHeading } from '../components/SectionHeading';
 import { TopologyGraph } from '../graph/TopologyGraph';
 import { useAsyncData } from '../hooks/useAsyncData';
 import type { FleetTopology, NetworkEndpoint, Topology } from '../types/topology';
+import { buildFleetExplorerData, filterFleetExplorerData, processIdentity } from '../utils/fleetExplorer';
 import {
   buildProcessTree,
   filterNetworkEndpoints,
@@ -54,13 +55,14 @@ function downloadJson(fileName: string, value: unknown): void {
 
 export function ExplorerPage(): React.ReactNode {
   const fleetFileInput = useRef<HTMLInputElement>(null);
-  const [selectedPid, setSelectedPid] = useState(1);
+  const [selectedProcessId, setSelectedProcessId] = useState('local:1');
+  const [selectedHostId, setSelectedHostId] = useState('all');
   const [processSearch, setProcessSearch] = useState('');
   const [networkSearch, setNetworkSearch] = useState('');
   const deferredProcessSearch = useDeferredValue(processSearch);
   const deferredNetworkSearch = useDeferredValue(networkSearch);
   const [dataView, setDataView] = useState<DataView>('processes');
-  const [expandedProcesses, setExpandedProcesses] = useState<Set<number>>(() => new Set([1]));
+  const [expandedProcesses, setExpandedProcesses] = useState<Set<string>>(() => new Set(['local:1']));
   const [expandedNetworkProcesses, setExpandedNetworkProcesses] = useState<Set<string>>(() => new Set());
   const [expandedNetworkProtocols, setExpandedNetworkProtocols] = useState<Set<string>>(() => new Set());
   const [exportError, setExportError] = useState<string>();
@@ -79,15 +81,24 @@ export function ExplorerPage(): React.ReactNode {
   const loadFleet = useCallback(() => api.getFleetTopology(), []);
   const request = useAsyncData(loadExplorer);
   const fleetRequest = useAsyncData(loadFleet);
-  const detailsLoader = useCallback(() => api.getProcess(selectedPid), [selectedPid]);
-  const detailsRequest = useAsyncData(detailsLoader);
   const data = request.data;
-  const selectedProcess = detailsRequest.data?.process;
   const displayedFleet = importedFleet?.topology ?? fleetRequest.data;
-
+  const fleetData = useMemo(
+    () => buildFleetExplorerData(
+      displayedFleet,
+      importedFleet ? undefined : data?.topology,
+      importedFleet ? [] : data?.endpoints ?? [],
+    ),
+    [data, displayedFleet, importedFleet],
+  );
+  const allFleetData = fleetData;
+  const visibleFleetData = useMemo(
+    () => filterFleetExplorerData(fleetData, selectedHostId),
+    [fleetData, selectedHostId],
+  );
   const processTree = useMemo(
-    () => buildProcessTree(data?.topology.nodes ?? []),
-    [data],
+    () => buildProcessTree(visibleFleetData.processes),
+    [visibleFleetData.processes],
   );
   const visibleProcessTree = useMemo(
     () => filterProcessTree(processTree, deferredProcessSearch),
@@ -95,83 +106,134 @@ export function ExplorerPage(): React.ReactNode {
   );
   const filteredProcesses = useMemo(() => {
     const query = deferredProcessSearch.trim().toLowerCase();
-    return (data?.topology.nodes ?? []).filter((process) => (
+    return visibleFleetData.processes.filter((process) => (
       !query
+      || process.hostName?.toLowerCase().includes(query) === true
       || process.name.toLowerCase().includes(query)
       || String(process.pid).includes(query)
       || process.command.toLowerCase().includes(query)
     ));
-  }, [data, deferredProcessSearch]);
-  const filteredEndpoints = useMemo(() => {
-    return filterNetworkEndpoints(
-      data?.topology.nodes ?? [],
-      data?.endpoints ?? [],
+  }, [deferredProcessSearch, visibleFleetData.processes]);
+  const filteredEndpoints = useMemo(
+    () => filterNetworkEndpoints(
+      visibleFleetData.processes,
+      visibleFleetData.endpoints,
       deferredNetworkSearch,
-    );
-  }, [data, deferredNetworkSearch]);
+    ),
+    [deferredNetworkSearch, visibleFleetData],
+  );
   const networkGroups = useMemo(
-    () => groupNetworkEndpoints(data?.topology.nodes ?? [], data?.endpoints ?? [], deferredNetworkSearch),
-    [data, deferredNetworkSearch],
+    () => groupNetworkEndpoints(
+      visibleFleetData.processes,
+      visibleFleetData.endpoints,
+      deferredNetworkSearch,
+    ),
+    [deferredNetworkSearch, visibleFleetData],
   );
   const endpointCounts = useMemo(() => {
-    const counts = new Map<number, number>();
-    for (const endpoint of data?.endpoints ?? []) {
-      if (endpoint.pid !== null) counts.set(endpoint.pid, (counts.get(endpoint.pid) ?? 0) + 1);
-    }
-    return counts;
-  }, [data]);
-  const graphProcesses = useMemo(() => {
-    if (!data) return [];
-    if (dataView === 'details') return data.topology.nodes;
-    const focusPids = new Set(
-      dataView === 'processes'
-        ? filteredProcesses.map((process) => process.pid)
-        : filteredEndpoints.flatMap((endpoint) => endpoint.pid === null ? [] : [endpoint.pid]),
-    );
-    const visiblePids = new Set(focusPids);
-    for (const edge of data.topology.edges) {
-      if (edge.kind === 'network' && (focusPids.has(edge.sourcePid) || focusPids.has(edge.targetPid))) {
-        visiblePids.add(edge.sourcePid);
-        visiblePids.add(edge.targetPid);
+    const counts = new Map<string, number>();
+    for (const endpoint of visibleFleetData.endpoints) {
+      if (endpoint.pid !== null) {
+        const key = processIdentity(endpoint.hostId, endpoint.pid);
+        counts.set(key, (counts.get(key) ?? 0) + 1);
       }
     }
-    return data.topology.nodes.filter((process) => visiblePids.has(process.pid));
-  }, [data, dataView, filteredEndpoints, filteredProcesses]);
+    return counts;
+  }, [visibleFleetData.endpoints]);
+  const effectiveSelectedProcess = fleetData.processes.find(
+    (process) => processIdentity(process.hostId, process.pid) === selectedProcessId,
+  ) ?? filteredProcesses[0];
+  const selectedPid = effectiveSelectedProcess?.pid ?? 1;
+  const detailsLoader = useCallback(
+    () => effectiveSelectedProcess?.hostId === 'local'
+      ? api.getProcess(effectiveSelectedProcess.pid)
+      : Promise.resolve(null),
+    [effectiveSelectedProcess],
+  );
+  const detailsRequest = useAsyncData(detailsLoader);
+  const selectedProcess = detailsRequest.data?.process ?? effectiveSelectedProcess;
+
+  const graphProcesses = useMemo(() => {
+    if (dataView === 'details') return allFleetData.processes;
+    const focusIds = new Set(
+      dataView === 'processes'
+        ? filteredProcesses.map((process) => processIdentity(process.hostId, process.pid))
+        : filteredEndpoints.flatMap((endpoint) => endpoint.pid === null
+          ? []
+          : [processIdentity(endpoint.hostId, endpoint.pid)]),
+    );
+    const visibleIds = new Set(focusIds);
+    for (const edge of allFleetData.edges) {
+      const sourceId = processIdentity(edge.sourceHostId, edge.sourcePid);
+      const targetId = processIdentity(edge.targetHostId, edge.targetPid);
+      if (edge.kind === 'network' && (focusIds.has(sourceId) || focusIds.has(targetId))) {
+        visibleIds.add(sourceId);
+        visibleIds.add(targetId);
+      }
+    }
+    return allFleetData.processes.filter((process) => (
+      visibleIds.has(processIdentity(process.hostId, process.pid))
+    ));
+  }, [allFleetData, dataView, filteredEndpoints, filteredProcesses]);
   const graphProcessIds = useMemo(
-    () => new Set(graphProcesses.map((process) => process.pid)),
+    () => new Set(graphProcesses.map((process) => processIdentity(process.hostId, process.pid))),
     [graphProcesses],
   );
   const graphEdges = useMemo(
-    () => (data?.topology.edges ?? []).filter(
-      (edge) => graphProcessIds.has(edge.sourcePid) && graphProcessIds.has(edge.targetPid),
+    () => allFleetData.edges.filter(
+      (edge) => graphProcessIds.has(processIdentity(edge.sourceHostId, edge.sourcePid))
+        && graphProcessIds.has(processIdentity(edge.targetHostId, edge.targetPid)),
     ),
-    [data, graphProcessIds],
+    [allFleetData.edges, graphProcessIds],
   );
-  const graphCenterPid = useMemo(() => {
-    if (!data) return selectedPid;
+  const graphCenterProcessId = useMemo(() => {
     if (dataView === 'processes' && filteredProcesses.length > 0) {
-      return (
-        filteredProcesses.find((process) => process.pid === selectedPid)
-        ?? filteredProcesses.find((process) => String(process.pid) === deferredProcessSearch.trim())
-        ?? filteredProcesses[0]
-      ).pid;
+      return processIdentity(
+        (filteredProcesses.find((process) => (
+          processIdentity(process.hostId, process.pid) === selectedProcessId
+        )) ?? filteredProcesses[0]).hostId,
+        (filteredProcesses.find((process) => (
+          processIdentity(process.hostId, process.pid) === selectedProcessId
+        )) ?? filteredProcesses[0]).pid,
+      );
     }
     if (dataView === 'network') {
-      const endpointPid = filteredEndpoints.find((endpoint) => endpoint.pid !== null)?.pid;
-      if (endpointPid !== undefined && endpointPid !== null) return endpointPid;
+      const endpoint = filteredEndpoints.find((item) => item.pid !== null);
+      if (endpoint?.pid !== null && endpoint?.pid !== undefined) {
+        return processIdentity(endpoint.hostId, endpoint.pid);
+      }
     }
-    return selectedPid;
-  }, [data, dataView, deferredProcessSearch, filteredEndpoints, filteredProcesses, selectedPid]);
+    return effectiveSelectedProcess
+      ? processIdentity(effectiveSelectedProcess.hostId, effectiveSelectedProcess.pid)
+      : 'local:1';
+  }, [
+    dataView,
+    effectiveSelectedProcess,
+    filteredEndpoints,
+    filteredProcesses,
+    selectedProcessId,
+  ]);
   const graphEndpoints = useMemo(() => {
     const candidates = dataView === 'network'
       ? filteredEndpoints
-      : (data?.endpoints ?? []).filter(
-        (endpoint) => endpoint.pid === selectedPid || endpoint.pid === graphCenterPid,
-      );
+      : allFleetData.endpoints.filter((endpoint) => (
+        endpoint.pid !== null && (
+          processIdentity(endpoint.hostId, endpoint.pid) === selectedProcessId
+          || processIdentity(endpoint.hostId, endpoint.pid) === graphCenterProcessId
+        )
+      ));
     return candidates.filter(
-      (endpoint) => endpoint.pid !== null && graphProcessIds.has(endpoint.pid),
+      (endpoint) => endpoint.pid !== null
+        && graphProcessIds.has(processIdentity(endpoint.hostId, endpoint.pid)),
     );
-  }, [data, dataView, filteredEndpoints, graphCenterPid, graphProcessIds, selectedPid]);
+  }, [
+    dataView,
+    filteredEndpoints,
+    graphCenterProcessId,
+    graphProcessIds,
+    selectedProcessId,
+    allFleetData.endpoints,
+  ]);
 
   async function exportCurrentTopology(): Promise<void> {
     if (!data) return;
@@ -208,9 +270,13 @@ export function ExplorerPage(): React.ReactNode {
     <main className="page-content explorer-page">
       <header className="page-title-row explorer-title-row">
         <div>
-          <span className="eyebrow">Topology / Host {data?.topology.host ?? 'local host'}</span>
+          <span className="eyebrow">
+            Topology / Host {displayedFleet?.hosts.find((host) => host.id === 'local')?.host
+              ?? data?.topology.host
+              ?? 'local host'}
+          </span>
           <h1>Process Explorer</h1>
-          <p>Inspect process lineage and local network relationships.</p>
+          <p>Explore process and network data aggregated from local and remote collectors.</p>
         </div>
         <div className="page-actions">
           <Button
@@ -269,42 +335,49 @@ export function ExplorerPage(): React.ReactNode {
       )}
       {displayedFleet && <FleetTopologyPanel fleet={displayedFleet} />}
       <AsyncState
-        status={request.status}
-        error={request.error}
-        retry={request.retry}
-        isEmpty={Boolean(data && data.topology.nodes.length === 0)}
+        status={fleetRequest.status}
+        error={fleetRequest.error}
+        retry={fleetRequest.retry}
+        isEmpty={fleetData.processes.length === 0}
         emptyTitle="No process topology available"
-        emptyDescription="There are no process relationships in this scan. Refresh the local collector to try again."
-        emptyAction={<Button appearance="primary" icon={<ArrowClockwiseRegular />} onClick={request.retry}>Refresh local topology</Button>}
+        emptyDescription="No online collector returned process data. Check multi-host collection status and refresh."
+        emptyAction={<Button appearance="primary" icon={<ArrowClockwiseRegular />} onClick={fleetRequest.retry}>Refresh collected topology</Button>}
       >
-        {data && (
+        {(displayedFleet || data) && (
           <>
             <section className="explorer-layout" aria-label="Topology and process details">
               <Card className="graph-card">
                 <CardHeader
                   header={<Subtitle1>Process topology</Subtitle1>}
-                  description={<Body1>{data.topology.host} · {data.topology.nodes.length} processes · captured just now</Body1>}
+                  description={<Body1>
+                    {selectedHostId === 'all' ? 'All online hosts' : displayedFleet?.hosts.find((host) => host.id === selectedHostId)?.name}
+                    {' · '}{graphProcesses.length} processes · {graphEdges.length} relationships
+                  </Body1>}
                   action={<span className="view-badge"><DataUsageRegular /> Interactive 3D</span>}
                 />
                 <TopologyGraph
                   processes={graphProcesses}
                   edges={graphEdges}
                   endpoints={graphEndpoints}
-                  selectedPid={selectedPid}
-                  centerPid={graphCenterPid}
-                  onSelect={setSelectedPid}
+                  selectedProcessId={effectiveSelectedProcess
+                    ? processIdentity(effectiveSelectedProcess.hostId, effectiveSelectedProcess.pid)
+                    : selectedProcessId}
+                  centerProcessId={graphCenterProcessId}
+                  onSelect={setSelectedProcessId}
                 />
                 <div className="graph-legend">
-                  <span><i className="legend-process" />Process</span>
+                  <span><i className="legend-process" />Process (color by host)</span>
                   <span><i className="legend-edge" />Parent relationship</span>
-                  <span><i className="legend-network" />Client → server connection</span>
+                  <span><i className="legend-network" />Network / cross-host connection</span>
                 </div>
               </Card>
 
               <Card className="details-card">
                 <CardHeader
                   header={<Subtitle1>Process details</Subtitle1>}
-                  description={<Body1>Selected process · {selectedProcess?.name ?? `PID ${selectedPid}`}</Body1>}
+                  description={<Body1>
+                    {selectedProcess?.hostName ?? 'Selected process'} · {selectedProcess?.name ?? `PID ${selectedPid}`}
+                  </Body1>}
                   action={selectedProcess && <span className="status-pill"><span className="status-pill__dot" />{selectedProcess.state}</span>}
                 />
                 {detailsRequest.status === 'loading' && (
@@ -338,7 +411,20 @@ export function ExplorerPage(): React.ReactNode {
                   </>
                 )}
                 {detailsRequest.status === 'success' && detailsRequest.data === null && (
-                  <Card className="inline-empty"><ServerRegular /><Body1>Select a process node to inspect its details.</Body1></Card>
+                  effectiveSelectedProcess?.hostId === 'local'
+                    ? <Card className="inline-empty"><ServerRegular /><Body1>Select a process node to inspect its details.</Body1></Card>
+                    : effectiveSelectedProcess
+                      ? (
+                        <dl className="details-list">
+                          <div><dt>Host</dt><dd>{effectiveSelectedProcess.hostName} [{effectiveSelectedProcess.hostId}]</dd></div>
+                          <div><dt>PID</dt><dd>{effectiveSelectedProcess.pid}</dd></div>
+                          <div><dt>Parent PID</dt><dd>{effectiveSelectedProcess.parentPid ?? '—'}</dd></div>
+                          <div><dt>User</dt><dd>{effectiveSelectedProcess.user}</dd></div>
+                          <div><dt>State</dt><dd>{effectiveSelectedProcess.state}</dd></div>
+                          <div className="command-block"><dt>Command</dt><dd><code>{effectiveSelectedProcess.command}</code></dd></div>
+                        </dl>
+                      )
+                      : <Card className="inline-empty"><ServerRegular /><Body1>Select a process node to inspect its details.</Body1></Card>
                 )}
               </Card>
             </section>
@@ -354,11 +440,35 @@ export function ExplorerPage(): React.ReactNode {
                   <Tab value="network" icon={<DataUsageRegular />}>Network</Tab>
                   <Tab value="details" icon={<DataUsageRegular />}>Details</Tab>
                 </TabList>
+                <label className="explorer-host-filter">
+                  <span>Show host</span>
+                  <select
+                    aria-label="Filter by host"
+                    value={selectedHostId}
+                    onChange={(event) => {
+                      const hostId = event.currentTarget.value;
+                      setSelectedHostId(hostId);
+                      const firstProcess = hostId === 'all'
+                        ? fleetData.processes[0]
+                        : fleetData.processes.find((process) => process.hostId === hostId);
+                      if (firstProcess) {
+                        setSelectedProcessId(processIdentity(firstProcess.hostId, firstProcess.pid));
+                      }
+                    }}
+                  >
+                    <option value="all">All hosts</option>
+                    {(displayedFleet?.hosts ?? []).map((host) => (
+                      <option key={host.id} value={host.id} disabled={host.status !== 'online'}>
+                        {host.name} [{host.id}]{host.status !== 'online' ? ' (offline)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 {dataView === 'processes' && (
                   <Input
                     aria-label="Search processes"
                     contentBefore={<SearchRegular />}
-                    placeholder="Search process or PID"
+                    placeholder="Search host, process, or PID"
                     value={processSearch}
                     onChange={(_, value) => setProcessSearch(value.value)}
                   />
@@ -367,7 +477,7 @@ export function ExplorerPage(): React.ReactNode {
                   <Input
                     aria-label="Search network endpoints"
                     contentBefore={<SearchRegular />}
-                    placeholder="Filter by IP or port"
+                    placeholder="Filter by host, IP, or port"
                     value={networkSearch}
                     onChange={(_, value) => setNetworkSearch(value.value)}
                   />
@@ -379,21 +489,23 @@ export function ExplorerPage(): React.ReactNode {
                     icon={<ServerRegular />}
                     title="Process list"
                     description={deferredProcessSearch.trim()
-                      ? `${filteredProcesses.length} matches with ancestor context`
-                      : `${data.topology.nodes.length} processes discovered`}
+                      ? `${filteredProcesses.length} matches across selected hosts`
+                      : `${visibleFleetData.processes.length} processes across selected hosts`}
                   />
                   <div className="explorer-tree" role="tree" aria-label="Process hierarchy">
                     {visibleProcessTree.map((node) => (
                       <ProcessTreeItems
-                        key={node.process.pid}
+                        key={processIdentity(node.process.hostId, node.process.pid)}
                         nodes={[node]}
                         level={1}
-                        selectedPid={selectedPid}
+                        selectedProcessId={effectiveSelectedProcess
+                          ? processIdentity(effectiveSelectedProcess.hostId, effectiveSelectedProcess.pid)
+                          : ''}
                         expandedPids={expandedProcesses}
                         searching={deferredProcessSearch.trim().length > 0}
                         endpointCounts={endpointCounts}
-                        onToggle={(pid) => setExpandedProcesses((current) => toggleSetValue(current, pid))}
-                        onSelect={setSelectedPid}
+                        onToggle={(id) => setExpandedProcesses((current) => toggleSetValue(current, id))}
+                        onSelect={setSelectedProcessId}
                       />
                     ))}
                   </div>
@@ -410,14 +522,16 @@ export function ExplorerPage(): React.ReactNode {
                   <div className="explorer-tree network-tree" role="tree" aria-label="Network endpoints grouped by process and protocol">
                     {networkGroups.map((group) => (
                       <NetworkTreeItems
-                        key={group.pid ?? 'unowned'}
+                        key={`${group.hostId ?? 'local'}:${group.pid ?? 'unowned'}`}
                         group={group}
                         autoExpandSearch={deferredNetworkSearch.trim().length > 0 && filteredEndpoints.length <= 80}
                         expandedProcesses={expandedNetworkProcesses}
                         expandedProtocols={expandedNetworkProtocols}
                         onToggleProcess={(key) => setExpandedNetworkProcesses((current) => toggleSetValue(current, key))}
                         onToggleProtocol={(key) => setExpandedNetworkProtocols((current) => toggleSetValue(current, key))}
-                        onSelect={(pid) => { if (pid !== null) setSelectedPid(pid); }}
+                        onSelect={(hostId, pid) => {
+                          if (pid !== null) setSelectedProcessId(processIdentity(hostId, pid));
+                        }}
                       />
                     ))}
                   </div>
@@ -427,7 +541,7 @@ export function ExplorerPage(): React.ReactNode {
               {dataView === 'details' && (
                 <Card className="view-placeholder">
                   <DataUsageRegular /><Subtitle1>Topology details</Subtitle1>
-                  <Body1>Captured at {new Date(data.topology.capturedAt).toLocaleString()} · {data.topology.edges.length} process relationships · read-only collector.</Body1>
+                  <Body1>{visibleFleetData.processes.length} processes · {visibleFleetData.edges.length} local and cross-host relationships · read-only collectors.</Body1>
                 </Card>
               )}
             </Card>
@@ -448,7 +562,7 @@ function toggleSetValue<T>(current: Set<T>, value: T): Set<T> {
 function ProcessTreeItems({
   nodes,
   level,
-  selectedPid,
+  selectedProcessId,
   expandedPids,
   searching,
   endpointCounts,
@@ -457,28 +571,29 @@ function ProcessTreeItems({
 }: {
   nodes: ReturnType<typeof buildProcessTree>;
   level: number;
-  selectedPid: number;
-  expandedPids: Set<number>;
+  selectedProcessId: string;
+  expandedPids: Set<string>;
   searching: boolean;
-  endpointCounts: Map<number, number>;
-  onToggle: (pid: number) => void;
-  onSelect: (pid: number) => void;
+  endpointCounts: Map<string, number>;
+  onToggle: (processId: string) => void;
+  onSelect: (processId: string) => void;
 }): React.ReactNode {
   return (
     <>
       {nodes.map((node) => {
         const { process, children } = node;
-        const isExpanded = children.length > 0 && (searching || expandedPids.has(process.pid));
+        const processId = processIdentity(process.hostId, process.pid);
+        const isExpanded = children.length > 0 && (searching || expandedPids.has(processId));
         return (
           <div
-            key={process.pid}
+            key={processId}
             className="tree-node"
             role="treeitem"
             aria-level={level}
             aria-expanded={children.length > 0 ? isExpanded : undefined}
-            aria-selected={selectedPid === process.pid}
+            aria-selected={selectedProcessId === processId}
           >
-            <div className={`tree-row${selectedPid === process.pid ? ' tree-row--selected' : ''}${node.matchesSearch && searching ? ' tree-row--match' : ''}`}>
+            <div className={`tree-row${selectedProcessId === processId ? ' tree-row--selected' : ''}${node.matchesSearch && searching ? ' tree-row--match' : ''}`}>
               <span className="tree-indent" style={{ '--tree-level': level } as React.CSSProperties} />
               {children.length > 0
                 ? (
@@ -486,18 +601,18 @@ function ProcessTreeItems({
                     type="button"
                     className="tree-toggle"
                     aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${process.name}`}
-                    onClick={() => onToggle(process.pid)}
+                    onClick={() => onToggle(processId)}
                   >
                     {isExpanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
                   </button>
                 )
                 : <span className="tree-toggle-spacer" />}
-              <button type="button" className="tree-process" onClick={() => onSelect(process.pid)}>
+              <button type="button" className="tree-process" onClick={() => onSelect(processId)}>
                 <strong>{process.name}</strong>
-                <span>PID {process.pid} · {process.user}</span>
+                <span>{process.hostName ?? 'Local'} [{process.hostId ?? 'local'}] · PID {process.pid} · {process.user}</span>
               </button>
               <span className="tree-summary">
-                {endpointCounts.get(process.pid) ?? 0} sockets
+                {endpointCounts.get(processId) ?? 0} sockets
                 {node.matchingProcessCount > 1 && (
                   <> · {node.matchingProcessCount} {searching ? 'matches' : 'processes'}</>
                 )}
@@ -509,7 +624,7 @@ function ProcessTreeItems({
                 <ProcessTreeItems
                   nodes={children}
                   level={level + 1}
-                  selectedPid={selectedPid}
+                  selectedProcessId={selectedProcessId}
                   expandedPids={expandedPids}
                   searching={searching}
                   endpointCounts={endpointCounts}
@@ -540,9 +655,9 @@ function NetworkTreeItems({
   expandedProtocols: Set<string>;
   onToggleProcess: (key: string) => void;
   onToggleProtocol: (key: string) => void;
-  onSelect: (pid: number | null) => void;
+  onSelect: (hostId: string | undefined, pid: number | null) => void;
 }): React.ReactNode {
-  const processKey = group.pid === null ? 'unowned' : `pid:${group.pid}`;
+  const processKey = `${group.hostId ?? 'local'}:${group.pid === null ? 'unowned' : group.pid}`;
   const processExpanded = autoExpandSearch || expandedProcesses.has(processKey);
   const processName = group.process?.name ?? (group.pid === null ? 'Unattributed' : `PID ${group.pid}`);
 
@@ -557,9 +672,9 @@ function NetworkTreeItems({
         >
           {processExpanded ? <ChevronDownRegular /> : <ChevronRightRegular />}
         </button>
-        <button type="button" className="tree-process" onClick={() => onSelect(group.pid)}>
+        <button type="button" className="tree-process" onClick={() => onSelect(group.hostId, group.pid)}>
           <strong>{processName}</strong>
-          <span>{group.pid === null ? 'No owning PID' : `PID ${group.pid}`}</span>
+          <span>{group.hostName ?? 'Local'} [{group.hostId ?? 'local'}] · {group.pid === null ? 'No owning PID' : `PID ${group.pid}`}</span>
         </button>
         <span className="tree-summary">{group.endpointCount} endpoints</span>
       </div>

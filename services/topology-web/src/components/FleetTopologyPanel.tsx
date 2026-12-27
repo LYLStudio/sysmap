@@ -18,6 +18,7 @@ function FleetConnection({ link, hosts }: {
     <li className="fleet-connection">
       <div className="fleet-connection__side">
         <span className="fleet-connection__host">{link.sourceHost}</span>
+        <span className="fleet-connection__id">[{link.sourceHostId}]</span>
         <strong>{processName(source, link.sourcePid)}</strong>
         <span>PID {link.sourcePid}</span>
         <code>{link.sourceAddress}</code>
@@ -25,6 +26,7 @@ function FleetConnection({ link, hosts }: {
       <span className="fleet-connection__arrow" aria-label="connects to">→</span>
       <div className="fleet-connection__side">
         <span className="fleet-connection__host">{link.targetHost}</span>
+        <span className="fleet-connection__id">[{link.targetHostId}]</span>
         <strong>{processName(target, link.targetPid)}</strong>
         <span>PID {link.targetPid}</span>
         <code>{link.targetAddress}</code>
@@ -66,6 +68,7 @@ export function FleetTopologyPanel({ fleet }: { fleet: FleetTopology }): React.R
               <span className={`fleet-status fleet-status--${host.status}`}>{host.status}</span>
             </div>
             <code>{host.host}</code>
+            <span className="fleet-host__id">ID: {host.id}</span>
             {host.status === 'online' && host.topology
               ? (
                 <>

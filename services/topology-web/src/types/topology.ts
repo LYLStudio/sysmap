@@ -1,5 +1,7 @@
 export interface ProcessRecord {
   pid: number;
+  hostId?: string;
+  hostName?: string;
   name: string;
   parentPid: number | null;
   user: string;
@@ -10,6 +12,8 @@ export interface ProcessRecord {
 
 export interface NetworkEndpoint {
   id: string;
+  hostId?: string;
+  hostName?: string;
   pid: number | null;
   protocol: 'TCP' | 'UDP' | 'UNIX';
   localAddress: string;
@@ -18,8 +22,11 @@ export interface NetworkEndpoint {
 }
 
 export interface TopologyEdge {
+  id?: string;
   sourcePid: number;
   targetPid: number;
+  sourceHostId?: string;
+  targetHostId?: string;
   kind: 'parent' | 'network';
 }
 

@@ -1,73 +1,82 @@
 import type { NetworkEndpoint, ProcessRecord, TopologyEdge } from '../types/topology';
+import { processIdentity } from './fleetExplorer';
 
 export type GraphPoint = [number, number, number];
 
 export interface TopologyLayout {
-  positions: Map<number, GraphPoint>;
+  positions: Map<string, GraphPoint>;
   radius: number;
 }
 
 export function layoutTopology(
   processes: ProcessRecord[],
   edges: TopologyEdge[],
-  centerPid: number,
+  centerProcessId: string,
 ): TopologyLayout {
-  const processByPid = new Map(processes.map((process) => [process.pid, process]));
-  const parentAdjacency = new Map(processes.map((process) => [process.pid, new Set<number>()]));
+  const processById = new Map(
+    processes.map((process) => [processIdentity(process.hostId, process.pid), process]),
+  );
+  const parentAdjacency = new Map(
+    processes.map((process) => [processIdentity(process.hostId, process.pid), new Set<string>()]),
+  );
   for (const edge of edges) {
-    if (edge.kind !== 'parent'
-      || edge.sourcePid === edge.targetPid
-      || !processByPid.has(edge.sourcePid)
-      || !processByPid.has(edge.targetPid)) continue;
-    parentAdjacency.get(edge.sourcePid)?.add(edge.targetPid);
-    parentAdjacency.get(edge.targetPid)?.add(edge.sourcePid);
+    const sourceId = processIdentity(edge.sourceHostId, edge.sourcePid);
+    const targetId = processIdentity(edge.targetHostId, edge.targetPid);
+    if (edge.kind !== 'parent' || sourceId === targetId
+      || !processById.has(sourceId) || !processById.has(targetId)) continue;
+    parentAdjacency.get(sourceId)?.add(targetId);
+    parentAdjacency.get(targetId)?.add(sourceId);
   }
 
-  const center = processByPid.get(centerPid)
+  const center = processById.get(centerProcessId)
     ?? processes.find((process) => process.parentPid === null)
     ?? processes[0];
   if (!center) return { positions: new Map(), radius: 0 };
 
-  const distances = new Map<number, number>([[center.pid, 0]]);
-  const layoutParents = new Map<number, number | null>([[center.pid, null]]);
-  const queue = [center.pid];
+  const centerId = processIdentity(center.hostId, center.pid);
+  const distances = new Map<string, number>([[centerId, 0]]);
+  const layoutParents = new Map<string, string | null>([[centerId, null]]);
+  const queue = [centerId];
   let maxDistance = 0;
   for (let index = 0; index < queue.length; index += 1) {
-    const pid = queue[index];
-    const distance = distances.get(pid) ?? 0;
-    for (const neighbor of parentAdjacency.get(pid) ?? []) {
+    const id = queue[index];
+    const distance = distances.get(id) ?? 0;
+    for (const neighbor of parentAdjacency.get(id) ?? []) {
       if (distances.has(neighbor)) continue;
       distances.set(neighbor, distance + 1);
-      layoutParents.set(neighbor, pid);
+      layoutParents.set(neighbor, id);
       maxDistance = Math.max(maxDistance, distance + 1);
       queue.push(neighbor);
     }
   }
 
-  const layoutChildren = new Map<number, ProcessRecord[]>();
+  const layoutChildren = new Map<string, ProcessRecord[]>();
   const disconnected: ProcessRecord[] = [];
   for (const process of processes) {
-    const parentPid = layoutParents.get(process.pid);
-    if (parentPid === undefined) {
+    const id = processIdentity(process.hostId, process.pid);
+    const parentId = layoutParents.get(id);
+    if (parentId === undefined) {
       disconnected.push(process);
       continue;
     }
-    if (parentPid === null) continue;
-    const children = layoutChildren.get(parentPid) ?? [];
+    if (parentId === null) continue;
+    const children = layoutChildren.get(parentId) ?? [];
     children.push(process);
-    layoutChildren.set(parentPid, children);
+    layoutChildren.set(parentId, children);
   }
   for (const children of layoutChildren.values()) {
-    children.sort((left, right) => left.pid - right.pid);
+    children.sort((left, right) => (
+      (left.hostName ?? '').localeCompare(right.hostName ?? '') || left.pid - right.pid
+    ));
   }
 
-  const subtreeSizes = new Map<number, number>(queue.map((pid) => [pid, 1]));
-  for (const pid of [...queue].reverse()) {
-    const parentPid = layoutParents.get(pid);
-    if (parentPid !== null && parentPid !== undefined) {
+  const subtreeSizes = new Map<string, number>(queue.map((id) => [id, 1]));
+  for (const id of [...queue].reverse()) {
+    const parentId = layoutParents.get(id);
+    if (parentId !== null && parentId !== undefined) {
       subtreeSizes.set(
-        parentPid,
-        (subtreeSizes.get(parentPid) ?? 1) + (subtreeSizes.get(pid) ?? 1),
+        parentId,
+        (subtreeSizes.get(parentId) ?? 1) + (subtreeSizes.get(id) ?? 1),
       );
     }
   }
@@ -77,46 +86,50 @@ export function layoutTopology(
     levelSizes.set(level, (levelSizes.get(level) ?? 0) + 1);
   }
 
-  const positions = new Map<number, GraphPoint>([[center.pid, [0, 0, 0]]]);
-  const intervals = new Map<number, [number, number]>([[center.pid, [-Math.PI, Math.PI]]]);
-  for (const pid of queue) {
-    const children = layoutChildren.get(pid) ?? [];
+  const positions = new Map<string, GraphPoint>([[centerId, [0, 0, 0]]]);
+  const intervals = new Map<string, [number, number]>([[centerId, [-Math.PI, Math.PI]]]);
+  for (const id of queue) {
+    const children = layoutChildren.get(id) ?? [];
     if (children.length === 0) continue;
-    const interval = intervals.get(pid) ?? [-Math.PI, Math.PI];
+    const interval = intervals.get(id) ?? [-Math.PI, Math.PI];
     const totalSize = children.reduce(
-      (count, child) => count + (subtreeSizes.get(child.pid) ?? 1),
+      (count, child) => count + (subtreeSizes.get(processIdentity(child.hostId, child.pid)) ?? 1),
       0,
     );
     let cursor = interval[0];
     for (const child of children) {
-      const childSize = subtreeSizes.get(child.pid) ?? 1;
+      const childId = processIdentity(child.hostId, child.pid);
+      const childSize = subtreeSizes.get(childId) ?? 1;
       const next = cursor + ((interval[1] - interval[0]) * childSize) / totalSize;
-      const level = distances.get(child.pid) ?? 1;
+      const level = distances.get(childId) ?? 1;
       const radius = Math.max(
         level * 2.25,
         ((levelSizes.get(level) ?? 1) * 0.9) / (2 * Math.PI),
       );
       const angle = (cursor + next) / 2;
-      positions.set(child.pid, [
+      positions.set(childId, [
         Math.cos(angle) * radius,
         Math.sin(angle) * radius,
         level % 2 === 0 ? 0.4 : -0.4,
       ]);
-      intervals.set(child.pid, [cursor, next]);
+      intervals.set(childId, [cursor, next]);
       cursor = next;
     }
   }
 
   if (disconnected.length > 0) {
-    disconnected.sort((left, right) => left.pid - right.pid);
+    disconnected.sort((left, right) => (
+      (left.hostName ?? '').localeCompare(right.hostName ?? '') || left.pid - right.pid
+    ));
     const level = maxDistance + 1;
     const radius = Math.max(
       level * 2.25,
       (disconnected.length * 0.9) / (2 * Math.PI),
     );
     disconnected.forEach((process, index) => {
+      const id = processIdentity(process.hostId, process.pid);
       const angle = (index / disconnected.length) * Math.PI * 2;
-      positions.set(process.pid, [
+      positions.set(id, [
         Math.cos(angle) * radius,
         Math.sin(angle) * radius,
         level % 2 === 0 ? 0.4 : -0.4,
@@ -133,19 +146,22 @@ export function layoutTopology(
 
 export function layoutEndpointPositions(
   endpoints: NetworkEndpoint[],
-  processPositions: Map<number, GraphPoint>,
+  processPositions: Map<string, GraphPoint>,
 ): Map<string, GraphPoint> {
-  const endpointsByPid = new Map<number, NetworkEndpoint[]>();
+  const endpointsByPid = new Map<string, NetworkEndpoint[]>();
   for (const endpoint of endpoints) {
-    if (endpoint.pid === null || !processPositions.has(endpoint.pid)) continue;
-    const group = endpointsByPid.get(endpoint.pid) ?? [];
+    const ownerId = endpoint.pid === null
+      ? undefined
+      : processIdentity(endpoint.hostId, endpoint.pid);
+    if (!ownerId || !processPositions.has(ownerId)) continue;
+    const group = endpointsByPid.get(ownerId) ?? [];
     group.push(endpoint);
-    endpointsByPid.set(endpoint.pid, group);
+    endpointsByPid.set(ownerId, group);
   }
 
   const positions = new Map<string, GraphPoint>();
-  for (const [pid, group] of endpointsByPid) {
-    const owner = processPositions.get(pid);
+  for (const [ownerId, group] of endpointsByPid) {
+    const owner = processPositions.get(ownerId);
     if (!owner) continue;
     group.sort((left, right) => left.id.localeCompare(right.id));
     group.forEach((endpoint, index) => {

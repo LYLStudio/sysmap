@@ -50,8 +50,10 @@ an explicitly requested non-loopback bind, a 32+ character bearer token, and
 TLS; their remote API exposes only read-only topology collection. See
 [Collector API multi-host setup](services/collector-api/README.md#explicit-multi-host-collection)
 for the certificate, token, and configuration details. PIDs are host-scoped,
-and cross-host connections are shown only when the TCP endpoints and listening
-server process can be verified on both machines.
+the Explorer process and network trees aggregate online collectors with a
+host filter, and 3D node identities include the host. Cross-host connections
+are shown only when the TCP endpoints and listening server process can be
+verified on both machines.
 
 The **Remote deployment** page can also configure SSH access and deploy,
 start, stop, or check remote collectors. For security, keep the control API

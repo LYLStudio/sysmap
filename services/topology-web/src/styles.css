@@ -194,6 +194,7 @@ a { color: inherit; text-decoration: none; }
 .fleet-hosts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
 .fleet-host { min-width: 0; display: flex; flex-direction: column; gap: 5px; padding: 10px; border: 1px solid var(--line-color); border-radius: 6px; background: var(--sunken-surface); color: var(--muted-text); font-size: 10px; }
 .fleet-host__name { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--main-text); font-size: 11px; }
+.fleet-host__id { color: var(--muted-text); font-size: 9px; }
 .fleet-host__processes { display: flex; flex-direction: column; gap: 4px; margin: 5px 0 0; padding: 7px 0 0; border-top: 1px solid var(--line-color); list-style: none; }
 .fleet-host__processes li { display: flex; justify-content: space-between; gap: 8px; font-size: 10px; }
 .fleet-host__processes li span { flex: 0 0 auto; color: var(--muted-text); }
@@ -297,6 +298,8 @@ code { overflow-wrap: anywhere; padding: 2px 4px; border-radius: 3px; color: var
 .table-toolbar [role="tablist"] { gap: 3px; }
 .table-toolbar [role="tab"] { min-height: 34px; font-size: 11px; }
 .table-toolbar .fui-Input { width: min(290px, 42%); }
+.explorer-host-filter { display: flex; align-items: center; gap: 7px; color: var(--muted-text); font-size: 10px; white-space: nowrap; }
+.explorer-host-filter select { max-width: 220px; min-height: 32px; padding: 4px 8px; border: 1px solid var(--line-color); border-radius: 5px; color: var(--main-text); background: var(--raised-surface); font: inherit; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 0; }
 .section-heading__title { display: flex; align-items: center; gap: 9px; }
 .section-heading__icon { display: grid; width: 27px; height: 27px; place-items: center; color: var(--brand-primary); border-radius: 5px; background: color-mix(in srgb, var(--brand-primary) 9%, transparent); }
@@ -393,6 +396,8 @@ code { overflow-wrap: anywhere; padding: 2px 4px; border-radius: 3px; color: var
   .fleet-connection__side code { text-align: left; }
   .table-toolbar { align-items: stretch; flex-direction: column; }
   .table-toolbar .fui-Input { width: 100%; }
+  .explorer-host-filter { justify-content: space-between; }
+  .explorer-host-filter select { max-width: 70%; }
   .process-table-card, .snapshot-table-card { overflow-x: auto; }
   .snapshot-actions { align-items: flex-start; flex-direction: column; }
   .snapshot-actions > div { width: 100%; flex-wrap: wrap; }

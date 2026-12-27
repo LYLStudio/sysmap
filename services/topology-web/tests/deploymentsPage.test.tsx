@@ -207,6 +207,8 @@ describe('remote deployment management', () => {
     });
     expect(await screen.findByText(/was removed\. The remote collector was not stopped or uninstalled/))
       .toBeInTheDocument();
-    expect(screen.queryByText('operator@edge.example:22')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText('operator@edge.example:22')).not.toBeInTheDocument();
+    });
   });
 });

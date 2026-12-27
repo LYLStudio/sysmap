@@ -16,12 +16,12 @@ const edges: TopologyEdge[] = [
 
 describe('topology layout', () => {
   it('centers the selected process and spreads siblings radially with disconnected nodes outside', () => {
-    const layout = layoutTopology(processes, edges, 1);
+    const layout = layoutTopology(processes, edges, 'local:1');
 
-    expect(layout.positions.get(1)).toEqual([0, 0, 0]);
-    expect(layout.positions.get(2)).not.toEqual(layout.positions.get(3));
-    expect(Math.hypot(...layout.positions.get(4)!.slice(0, 2))).toBeGreaterThan(
-      Math.hypot(...layout.positions.get(2)!.slice(0, 2)),
+    expect(layout.positions.get('local:1')).toEqual([0, 0, 0]);
+    expect(layout.positions.get('local:2')).not.toEqual(layout.positions.get('local:3'));
+    expect(Math.hypot(...layout.positions.get('local:4')!.slice(0, 2))).toBeGreaterThan(
+      Math.hypot(...layout.positions.get('local:2')!.slice(0, 2)),
     );
     expect(layout.radius).toBeGreaterThan(2);
   });
@@ -35,10 +35,21 @@ describe('topology layout', () => {
       remoteAddress: null,
       state: 'LISTEN',
     }));
-    const processPositions = new Map([[2, [3, 4, 0] as [number, number, number]]]);
+    const processPositions = new Map([['local:2', [3, 4, 0] as [number, number, number]]]);
     const positions = layoutEndpointPositions(endpoints, processPositions);
 
     expect(positions.size).toBe(3);
     expect(new Set([...positions.values()].map((point) => point[1])).size).toBeGreaterThan(1);
+  });
+
+  it('keeps identical PIDs on separate hosts as distinct graph positions', () => {
+    const duplicatePids: ProcessRecord[] = [
+      { ...processes[0], hostId: 'local', hostName: 'control' },
+      { ...processes[0], hostId: 'remote', hostName: 'worker' },
+    ];
+    const layout = layoutTopology(duplicatePids, [], 'local:1');
+
+    expect(layout.positions.size).toBe(2);
+    expect(layout.positions.get('local:1')).not.toEqual(layout.positions.get('remote:1'));
   });
 });

@@ -7,6 +7,7 @@ import { Quaternion, Vector3 } from 'three';
 import type { NetworkEndpoint } from '../types/topology';
 import type { ProcessRecord, TopologyEdge } from '../types/topology';
 import { layoutEndpointPositions, layoutTopology } from '../utils/topologyLayout';
+import { processIdentity } from '../utils/fleetExplorer';
 
 type Point = [number, number, number];
 
@@ -14,9 +15,9 @@ interface TopologyGraphProps {
   processes: ProcessRecord[];
   edges: TopologyEdge[];
   endpoints: NetworkEndpoint[];
-  selectedPid: number;
-  centerPid?: number;
-  onSelect: (pid: number) => void;
+  selectedProcessId: string;
+  centerProcessId?: string;
+  onSelect: (processId: string) => void;
 }
 
 function GraphLabelProjector({
@@ -31,11 +32,11 @@ function GraphLabelProjector({
 }: {
   processes: ProcessRecord[];
   endpoints: NetworkEndpoint[];
-  positions: Map<number, Point>;
+  positions: Map<string, Point>;
   endpointPositions: Map<string, Point>;
-  processLabels: Map<number, HTMLButtonElement>;
+  processLabels: Map<string, HTMLButtonElement>;
   endpointLabels: Map<string, HTMLSpanElement>;
-  visibleProcessLabels: Set<number>;
+  visibleProcessLabels: Set<string>;
   visibleEndpointLabels: Set<string>;
 }): null {
   const point = useRef(new Vector3());
@@ -57,13 +58,14 @@ function GraphLabelProjector({
     };
 
     for (const process of processes) {
-      const position = positions.get(process.pid);
+      const id = processIdentity(process.hostId, process.pid);
+      const position = positions.get(id);
       if (position) {
         project(
-          processLabels.get(process.pid),
+          processLabels.get(id),
           position,
           -0.68,
-          visibleProcessLabels.has(process.pid),
+          visibleProcessLabels.has(id),
         );
       }
     }
@@ -107,6 +109,7 @@ function ProcessNode({
   position,
   selected,
   focused,
+  color,
   onHover,
   onSelect,
 }: {
@@ -114,20 +117,22 @@ function ProcessNode({
   position: Point;
   selected: boolean;
   focused: boolean;
-  onHover: (pid: number | null) => void;
+  color: string;
+  onHover: (processId: string | null) => void;
   onSelect: () => void;
 }): ReactNode {
+  const processId = processIdentity(process.hostId, process.pid);
   return (
     <group position={position}>
       <mesh
         onClick={(event) => { event.stopPropagation(); onSelect(); }}
-        onPointerOver={() => onHover(process.pid)}
+        onPointerOver={() => onHover(processId)}
         onPointerOut={() => onHover(null)}
       >
         <icosahedronGeometry args={[selected ? 0.42 : 0.34, 1]} />
         <meshStandardMaterial
-          color={selected || focused ? '#2dd4bf' : '#a5f3fc'}
-          emissive={selected || focused ? '#0f766e' : '#0891b2'}
+          color={selected || focused ? '#2dd4bf' : color}
+          emissive={selected || focused ? '#0f766e' : color}
           emissiveIntensity={selected || focused ? 0.45 : 0.2}
           metalness={0.3}
           roughness={0.38}
@@ -147,16 +152,16 @@ export function TopologyGraph({
   processes,
   edges,
   endpoints,
-  selectedPid,
-  centerPid = selectedPid,
+  selectedProcessId,
+  centerProcessId = selectedProcessId,
   onSelect,
 }: TopologyGraphProps): ReactNode {
-  const processLabels = useRef(new Map<number, HTMLButtonElement>());
+  const processLabels = useRef(new Map<string, HTMLButtonElement>());
   const endpointLabels = useRef(new Map<string, HTMLSpanElement>());
-  const [hoveredPid, setHoveredPid] = useState<number | null>(null);
+  const [hoveredProcessId, setHoveredProcessId] = useState<string | null>(null);
   const layout = useMemo(
-    () => layoutTopology(processes, edges, centerPid),
-    [centerPid, edges, processes],
+    () => layoutTopology(processes, edges, centerProcessId),
+    [centerProcessId, edges, processes],
   );
   const positions = layout.positions;
   const endpointPositions = useMemo(
@@ -166,22 +171,32 @@ export function TopologyGraph({
   const cameraDistance = Math.max(10, (layout.radius + 1) * 2.8);
   const visibleProcessLabels = useMemo(
     () => processes.length <= 14
-      ? new Set(processes.map((process) => process.pid))
-      : new Set([centerPid, selectedPid, hoveredPid].filter((pid): pid is number => pid !== null)),
-    [centerPid, hoveredPid, processes, selectedPid],
+      ? new Set(processes.map((process) => processIdentity(process.hostId, process.pid)))
+      : new Set([centerProcessId, selectedProcessId, hoveredProcessId]
+        .filter((id): id is string => id !== null)),
+    [centerProcessId, hoveredProcessId, processes, selectedProcessId],
   );
   const visibleEndpointLabels = useMemo(
     () => endpoints.length <= 14
       ? new Set(endpoints.map((endpoint) => endpoint.id))
       : new Set(endpoints
         .filter((endpoint) => endpoint.pid !== null && (
-          endpoint.pid === centerPid
-          || endpoint.pid === selectedPid
-          || endpoint.pid === hoveredPid
+          processIdentity(endpoint.hostId, endpoint.pid) === centerProcessId
+          || processIdentity(endpoint.hostId, endpoint.pid) === selectedProcessId
+          || processIdentity(endpoint.hostId, endpoint.pid) === hoveredProcessId
         ))
         .map((endpoint) => endpoint.id)),
-    [centerPid, endpoints, hoveredPid, selectedPid],
+    [centerProcessId, endpoints, hoveredProcessId, selectedProcessId],
   );
+  const hostColors = useMemo(() => {
+    const palette = ['#a5f3fc', '#fbbf24', '#c4b5fd', '#86efac', '#f9a8d4', '#fdba74'];
+    const colors = new Map<string, string>();
+    for (const process of processes) {
+      const hostId = process.hostId ?? 'local';
+      if (!colors.has(hostId)) colors.set(hostId, palette[colors.size % palette.length]);
+    }
+    return colors;
+  }, [processes]);
 
   return (
     <div className="topology-canvas" aria-label="Interactive 3D process topology">
@@ -202,11 +217,11 @@ export function TopologyGraph({
         <OrbitControls enableDamping minDistance={3} maxDistance={cameraDistance * 2.5} />
         <gridHelper args={[11, 22, '#d8e5ed', '#e8eff4']} position={[0, -2.1, -1]} />
         {edges.map((edge) => {
-          const start = positions.get(edge.sourcePid);
-          const end = positions.get(edge.targetPid);
+          const start = positions.get(processIdentity(edge.sourceHostId, edge.sourcePid));
+          const end = positions.get(processIdentity(edge.targetHostId, edge.targetPid));
           if (!start || !end) return null;
           return (
-            <group key={`${edge.sourcePid}-${edge.targetPid}-${edge.kind}`}>
+            <group key={edge.id ?? `${edge.sourceHostId}:${edge.sourcePid}-${edge.targetHostId}:${edge.targetPid}-${edge.kind}`}>
               <Line
                 points={[start, end]}
                 color={edge.kind === 'network' ? '#38bdf8' : '#9bb1c0'}
@@ -221,7 +236,7 @@ export function TopologyGraph({
         })}
         {endpoints.map((endpoint) => {
           if (endpoint.pid === null) return null;
-          const processPosition = positions.get(endpoint.pid);
+          const processPosition = positions.get(processIdentity(endpoint.hostId, endpoint.pid));
           const endpointPosition = endpointPositions.get(endpoint.id);
           if (!processPosition || !endpointPosition) return null;
           return (
@@ -242,17 +257,19 @@ export function TopologyGraph({
           );
         })}
         {processes.map((process) => {
-          const position = positions.get(process.pid);
+          const processId = processIdentity(process.hostId, process.pid);
+          const position = positions.get(processId);
           if (!position) return null;
           return (
             <ProcessNode
-              key={process.pid}
+              key={processId}
               process={process}
               position={position}
-              selected={selectedPid === process.pid}
-              focused={centerPid === process.pid}
-              onHover={setHoveredPid}
-              onSelect={() => onSelect(process.pid)}
+              selected={selectedProcessId === processId}
+              focused={centerProcessId === processId}
+              color={hostColors.get(process.hostId ?? 'local') ?? '#a5f3fc'}
+              onHover={setHoveredProcessId}
+              onSelect={() => onSelect(processId)}
             />
           );
         })}
@@ -260,25 +277,30 @@ export function TopologyGraph({
       <div className="topology-label-layer">
         {processes.map((process) => (
           <button
-            key={process.pid}
+            key={processIdentity(process.hostId, process.pid)}
             ref={(element) => {
-              if (element) processLabels.current.set(process.pid, element);
-              else processLabels.current.delete(process.pid);
+              const processId = processIdentity(process.hostId, process.pid);
+              if (element) processLabels.current.set(processId, element);
+              else processLabels.current.delete(processId);
             }}
             type="button"
-            onClick={() => onSelect(process.pid)}
-            onMouseEnter={() => setHoveredPid(process.pid)}
-            onMouseLeave={() => setHoveredPid(null)}
+            onClick={() => onSelect(processIdentity(process.hostId, process.pid))}
+            onMouseEnter={() => setHoveredProcessId(processIdentity(process.hostId, process.pid))}
+            onMouseLeave={() => setHoveredProcessId(null)}
             className={[
               'graph-label__button',
-              selectedPid === process.pid && 'graph-label__button--selected',
-              centerPid === process.pid && 'graph-label__button--focused',
+              selectedProcessId === processIdentity(process.hostId, process.pid)
+                && 'graph-label__button--selected',
+              centerProcessId === processIdentity(process.hostId, process.pid)
+                && 'graph-label__button--focused',
             ].filter(Boolean).join(' ')}
           >
-            <strong>{process.name}</strong><span>PID {process.pid}</span>
+            <strong>{process.name}</strong>
+            <span>{process.hostName ?? 'Local'} [{process.hostId ?? 'local'}] · PID {process.pid}</span>
           </button>
         ))}
-        {endpoints.filter((endpoint) => endpoint.pid !== null && positions.has(endpoint.pid)).map((endpoint) => (
+        {endpoints.filter((endpoint) => endpoint.pid !== null
+          && positions.has(processIdentity(endpoint.hostId, endpoint.pid))).map((endpoint) => (
           <span
             key={endpoint.id}
             ref={(element) => {
@@ -291,7 +313,7 @@ export function TopologyGraph({
           </span>
         ))}
       </div>
-      <span className="graph-hint">Drag to orbit · Scroll to zoom · Hover for labels · Select for details</span>
+      <span className="graph-hint">Color and label identify host · Drag to orbit · Scroll to zoom</span>
     </div>
   );
 }
